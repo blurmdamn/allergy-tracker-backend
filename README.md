@@ -54,6 +54,24 @@ uvicorn main:app --reload
 - Кнопка «⏰ Через 1 час» откладывает любое напоминание, не сбивая его расписание.
 - `repeat_type`: `none | daily | weekly | monthly`, `active_months` — сезон (номера месяцев).
 
+## Почта (сброс пароля)
+
+`EMAIL_PROVIDER=console` — письма печатаются в терминал бэкенда (удобно при разработке).
+`EMAIL_PROVIDER=smtp` — настоящая отправка через любой почтовый сервис. Для Gmail:
+
+```
+EMAIL_PROVIDER=smtp
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USERNAME=your.address@gmail.com
+SMTP_PASSWORD=пароль приложения (16 букв)
+EMAIL_FROM=Allergy Tracker <your.address@gmail.com>
+```
+
+Пароль приложения создаётся на https://myaccount.google.com/apppasswords
+(нужна включённая двухэтапная аутентификация). Проверить настройки:
+`python scripts/send_test_email.py you@example.com`.
+
 ## Вход и регистрация
 
 - Email + пароль: `POST /auth/register` сразу возвращает токены.

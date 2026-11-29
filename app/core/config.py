@@ -18,8 +18,15 @@ class Settings(BaseSettings):
     RATE_LIMIT_ENABLED: bool = True
 
 # email
-    EMAIL_PROVIDER: str = "console"  # console | sendgrid | smtp (на будущее)
-    SENDGRID_API_KEY: str | None = None
+    EMAIL_PROVIDER: str = "console"  # console | smtp
+
+    # SMTP: Gmail, Яндекс, Brevo, Mailgun и любой другой почтовый сервис
+    SMTP_HOST: str | None = None
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str | None = None
+    SMTP_PASSWORD: str | None = None
+    # 587 — STARTTLS (обычно), 465 — сразу TLS (SMTP_SSL=true)
+    SMTP_SSL: bool = False
     EMAIL_FROM: str = "Allergy Tracker <no-reply@example.com>"
     FRONTEND_BASE_URL: str = "http://localhost:3000"
     
