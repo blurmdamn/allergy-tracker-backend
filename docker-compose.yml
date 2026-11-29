@@ -1,0 +1,38 @@
+# Запуск API вместе с PostgreSQL:
+#   docker compose up --build
+# API: http://localhost:8000/docs
+# Настройки (SECRET_KEY, Telegram, почта) берутся из файла .env рядом.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: allergy
+      POSTGRES_PASSWORD: allergy
+      POSTGRES_DB: allergy_tracker
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U allergy -d allergy_tracker"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  api:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # база внутри docker-compose; перекрывает DATABASE_URL из .env
+      DATABASE_URL: postgresql+asyncpg://allergy:allergy@db:5432/allergy_tracker
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-change-me}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  db_data:

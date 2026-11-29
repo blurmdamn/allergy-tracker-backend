@@ -76,13 +76,15 @@ async def test_input_validation_returns_422_instead_of_500(client, auth_headers)
     assert r.status_code == 422
 
 
-async def test_reminder_with_timezone_is_accepted(client, auth_headers):
+async def test_reminder_with_timezone_is_converted_to_user_zone(client, auth_headers):
     r = await client.post(
         "/me/reminders",
         headers=auth_headers,
         json={"type": "custom", "message": "m", "scheduled_at": "2026-01-01T09:00:00+03:00"},
     )
     assert r.status_code == 200, r.text
+    # 09:00 МСК = 11:00 в Алматы (UTC+5)
+    assert r.json()["scheduled_at"] == "2026-01-01T11:00:00"
 
 
 async def test_telegram_link_token_is_single_use(client, auth_headers, unique_email):
@@ -135,7 +137,7 @@ async def test_repeating_reminders_are_sent_again(client, auth_headers, unique_e
     from app.services.reminder_sender import send_due_reminders
 
     user_id = await _user_id(unique_email)
-    now = datetime(2030, 6, 10, 12, 0)
+    now = datetime(2030, 6, 10, 12, 0)  # UTC; у пользователя Asia/Almaty -> 17:00
 
     async with AsyncSessionLocal() as db:
         db.add(TelegramAccount(user_id=user_id, link_token=f"t-{user_id}", chat_id=10_000_000 + user_id))
@@ -164,7 +166,7 @@ async def test_repeating_reminders_are_sent_again(client, auth_headers, unique_e
     with patch("app.services.reminder_sender.send_telegram_message", new=send):
         assert len(await run(now)) == 2  # daily + once
         assert (await load(ids[0])).scheduled_at == datetime(2030, 6, 11, 9, 0)
-        assert (await load(ids[1])).sent_at == now
+        assert (await load(ids[1])).sent_at == datetime(2030, 6, 10, 17, 0)
         # не в сезон: не отправлено, но расписание сдвинуто
         assert (await load(ids[2])).scheduled_at == datetime(2030, 6, 15, 9, 0)
 

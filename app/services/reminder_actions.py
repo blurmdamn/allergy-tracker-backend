@@ -1,0 +1,128 @@
+"""
+Обработка кнопок под напоминаниями в Telegram:
+- "✅ Принял(а)" — записывает приём лекарства в журнал;
+- "⏰ Через 1 час" — откладывает напоминание.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.timezones import local_now
+from app.models.meds import MedicationIntakeLog
+from app.models.reminders import Reminder
+from app.models.telegram import TelegramAccount
+from app.models.users import User
+from app.services.telegram_service import (
+    CALLBACK_MEDICATION_TAKEN,
+    CALLBACK_SNOOZE,
+    answer_callback_query,
+    edit_message_reply_markup,
+    parse_reminder_callback,
+    reminder_keyboard,
+)
+
+SNOOZE_DELAY = timedelta(hours=1)
+
+# повторное нажатие "Принял(а)" в течение этого времени не создаёт второй записи
+INTAKE_DEDUP_WINDOW = timedelta(minutes=10)
+
+
+def is_reminder_callback(data: str | None) -> bool:
+    return parse_reminder_callback(data) is not None
+
+
+async def _load_owned_reminder(
+    db: AsyncSession,
+    reminder_id: int,
+    chat_id: int,
+) -> tuple[Reminder, str] | None:
+    """Напоминание и зона пользователя, если чат действительно привязан к его владельцу."""
+    res = await db.execute(
+        select(Reminder, User.timezone)
+        .join(User, User.id == Reminder.user_id)
+        .join(TelegramAccount, TelegramAccount.user_id == Reminder.user_id)
+        .where(
+            Reminder.id == reminder_id,
+            TelegramAccount.chat_id == chat_id,
+            TelegramAccount.is_active.is_(True),
+        )
+    )
+    row = res.tuples().first()
+    return (row[0], row[1]) if row else None
+
+
+async def _log_medication_taken(db: AsyncSession, reminder: Reminder) -> str:
+    if reminder.patient_medication_id is None:
+        return "Это напоминание не связано с лекарством"
+
+    # logged_at хранится в UTC без tzinfo, как в API журнала
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    recent_res = await db.execute(
+        select(MedicationIntakeLog.id).where(
+            MedicationIntakeLog.patient_medication_id == reminder.patient_medication_id,
+            MedicationIntakeLog.logged_at >= now_utc - INTAKE_DEDUP_WINDOW,
+        )
+    )
+    if recent_res.first():
+        return "Приём уже отмечен ✅"
+
+    db.add(
+        MedicationIntakeLog(
+            patient_medication_id=reminder.patient_medication_id,
+            logged_at=now_utc,
+            note="Отмечено в Telegram",
+        )
+    )
+    await db.commit()
+    return "Приём записан ✅"
+
+
+async def _snooze(db: AsyncSession, reminder: Reminder, tz_name: str) -> str:
+    snoozed_until = local_now(tz_name) + SNOOZE_DELAY
+    reminder.snoozed_until = snoozed_until
+    await db.commit()
+    return f"Напомню в {snoozed_until.strftime('%H:%M')} ⏰"
+
+
+async def process_reminder_callback(db: AsyncSession, callback_query: dict[str, Any]) -> None:
+    callback_query_id = callback_query.get("id")
+    parsed = parse_reminder_callback(callback_query.get("data"))
+
+    message = callback_query.get("message") or {}
+    chat_id = (message.get("chat") or {}).get("id")
+    message_id = message.get("message_id")
+
+    if parsed is None or not chat_id:
+        if callback_query_id:
+            await answer_callback_query(callback_query_id)
+        return
+
+    action, reminder_id = parsed
+    owned = await _load_owned_reminder(db, reminder_id, int(chat_id))
+
+    if owned is None:
+        text = "Напоминание не найдено"
+    else:
+        reminder, tz_name = owned
+        if action == CALLBACK_MEDICATION_TAKEN:
+            text = await _log_medication_taken(db, reminder)
+        elif action == CALLBACK_SNOOZE:
+            text = await _snooze(db, reminder, tz_name)
+        else:  # pragma: no cover — parse_reminder_callback пропускает только известные
+            text = "Неизвестное действие"
+
+        if message_id:
+            # убираем кнопки действий, ссылки на приложение оставляем
+            await edit_message_reply_markup(
+                int(chat_id),
+                int(message_id),
+                reminder_keyboard(reminder.type, include_actions=False),
+            )
+
+    if callback_query_id:
+        await answer_callback_query(callback_query_id, text=text)

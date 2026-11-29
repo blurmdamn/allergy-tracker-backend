@@ -19,8 +19,11 @@ email-validator==2.3.0
 python-jose[cryptography]==3.5.0
 passlib==1.7.4
 # passlib работает корректно только со старым bcrypt, не обновлять без замены passlib
-bcrypt==4.0,<4.1
+bcrypt>=4.0,<4.1
 
 # Почта и Telegram
 sendgrid==6.12.5
 httpx==0.28.1
+
+# Справочник часовых поясов (нужен в slim Docker-образах и на Windows)
+tzdata>=2024.1

@@ -1,30 +1,24 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 Month = Annotated[int, Field(ge=1, le=12)]
 
-
-def _to_naive_local(value: datetime | None) -> datetime | None:
-    """
-    scheduled_at хранится как наивное локальное время сервера
-    (с ним сравнивает отправщик). Время с таймзоной переводим в локальное,
-    иначе asyncpg падает на колонке TIMESTAMP WITHOUT TIME ZONE.
-    """
-    if value is not None and value.tzinfo is not None:
-        return value.astimezone().replace(tzinfo=None)
-    return value
+# Все даты напоминаний — местное время пользователя (см. users.timezone).
+# Время с часовым поясом (например "...+05:00") переводится в зону пользователя.
 
 
 class ReminderCreate(BaseModel):
-    type: str
+    type: str = Field(description="daily_checkin | medication | asit_visit | questionnaire | custom")
     repeat_type: str = "none"
     message: str = Field(min_length=1, max_length=512)
     scheduled_at: datetime
     active_months: list[Month] | None = None
-
-    _normalize_scheduled_at = field_validator("scheduled_at")(_to_naive_local)
+    patient_medication_id: int | None = Field(
+        default=None,
+        description="Курс лекарства; обязателен для type=medication",
+    )
 
 
 class ReminderUpdate(BaseModel):
@@ -35,8 +29,7 @@ class ReminderUpdate(BaseModel):
     active_months: list[Month] | None = None
     is_active: bool | None = None
     sent_at: datetime | None = None
-
-    _normalize_dates = field_validator("scheduled_at", "sent_at")(_to_naive_local)
+    patient_medication_id: int | None = None
 
 
 class ReminderOut(BaseModel):
@@ -49,6 +42,8 @@ class ReminderOut(BaseModel):
     message: str
     scheduled_at: datetime
     active_months: list[int] | None = None
+    patient_medication_id: int | None = None
     is_active: bool
     sent_at: datetime | None = None
+    snoozed_until: datetime | None = None
     created_at: datetime

@@ -10,10 +10,13 @@ from app.db.base import Base
 
 class CheckinQuestion(Base):
     __tablename__ = "checkin_questions"
+    __table_args__ = (
+        UniqueConstraint("code", name="uq_checkin_questions_code"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
 
-    code: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    code: Mapped[str] = mapped_column(String(100), index=True)
     text: Mapped[str] = mapped_column(Text)
 
     # nasal | ocular | wellbeing | activity | sleep | trigger | medication | note

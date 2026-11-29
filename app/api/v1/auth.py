@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.deps import get_current_user, get_db
 from app.core.emails import send_email
+from app.core.timezones import DEFAULT_TIMEZONE
 from app.core.security import (
     PASSWORD_RESET_TOKEN_TYPE,
     REFRESH_TOKEN_TYPE,
@@ -58,7 +59,7 @@ def _issue_tokens(user: User) -> TokenPair:
 
 
 def _user_out(user: User) -> UserOut:
-    return UserOut(id=user.id, email=user.email, role=user.role)
+    return UserOut(id=user.id, email=user.email, role=user.role, timezone=user.timezone)
 
 
 @router.post("/register", response_model=UserOut)
@@ -74,6 +75,7 @@ async def register(payload: UserRegister, db: AsyncSession = Depends(get_db)):
         password_hash=hash_password(payload.password),
         role="patient",
         is_active=True,
+        timezone=payload.timezone or DEFAULT_TIMEZONE,
     )
     db.add(user)
 

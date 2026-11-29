@@ -56,3 +56,33 @@ def test_severity_levels():
 
 def test_medication_score():
     assert [calculate_medication_score(n) for n in (-1, 0, 1, 2, 5)] == [0, 0, 1, 2, 2]
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ("med_taken:12", ("med_taken", 12)),
+        ("snooze:7", ("snooze", 7)),
+        ("snooze:", None),
+        ("snooze:abc", None),
+        ("delete:1", None),
+        ("help_reminders", None),
+        (None, None),
+    ],
+)
+def test_parse_reminder_callback(data, expected):
+    from app.services.telegram_service import parse_reminder_callback
+
+    assert parse_reminder_callback(data) == expected
+
+
+def test_local_now_and_conversion():
+    from app.core.timezones import local_now, to_local_naive
+
+    utc = datetime(2026, 3, 1, 4, 0)
+    assert local_now("Asia/Almaty", utc) == datetime(2026, 3, 1, 9, 0)
+    assert local_now("bad/zone", utc) == datetime(2026, 3, 1, 9, 0)  # fallback на зону по умолчанию
+
+    aware = datetime.fromisoformat("2026-03-01T09:00:00+03:00")
+    assert to_local_naive(aware, "Asia/Almaty") == datetime(2026, 3, 1, 11, 0)
+    assert to_local_naive(datetime(2026, 3, 1, 9, 0), "Asia/Almaty") == datetime(2026, 3, 1, 9, 0)

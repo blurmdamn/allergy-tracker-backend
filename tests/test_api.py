@@ -54,15 +54,23 @@ async def test_forgot_password_generic_response(client):
 async def test_profile(client, auth_headers):
     r = await client.get("/me/profile", headers=auth_headers)
     assert r.status_code == 200
-    assert r.json() == {"full_name": None, "birth_date": None, "sex": None}
+    assert r.json() == {"full_name": None, "birth_date": None, "sex": None, "timezone": "Asia/Almaty"}
 
     r = await client.put(
         "/me/profile",
         headers=auth_headers,
-        json={"full_name": "Test", "birth_date": "1990-01-02", "sex": "female"},
+        json={"full_name": "Test", "birth_date": "1990-01-02", "sex": "female", "timezone": "Europe/Moscow"},
     )
     assert r.status_code == 200
-    assert r.json() == {"full_name": "Test", "birth_date": "1990-01-02", "sex": "female"}
+    assert r.json() == {
+        "full_name": "Test",
+        "birth_date": "1990-01-02",
+        "sex": "female",
+        "timezone": "Europe/Moscow",
+    }
+
+    r = await client.put("/me/profile", headers=auth_headers, json={"timezone": "Mars/Base"})
+    assert r.status_code == 422
 
 
 async def test_allergy(client, auth_headers):

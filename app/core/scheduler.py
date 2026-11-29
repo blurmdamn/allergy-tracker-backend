@@ -7,6 +7,7 @@ from typing import Any
 
 from app.core.config import settings
 from app.db.session import AsyncSessionLocal
+from app.services.reminder_actions import is_reminder_callback, process_reminder_callback
 from app.services.reminder_sender import send_due_reminders
 from app.services.telegram_service import (
     extract_start_token,
@@ -53,7 +54,11 @@ class BackgroundTasksManager:
     async def _handle_update(self, update: dict[str, Any]) -> None:
         callback_query = update.get("callback_query")
         if callback_query:
-            await process_callback_query(callback_query)
+            if is_reminder_callback(callback_query.get("data")):
+                async with AsyncSessionLocal() as db:
+                    await process_reminder_callback(db, callback_query)
+            else:
+                await process_callback_query(callback_query)
             return
 
         message = update.get("message") or {}

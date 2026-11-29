@@ -112,43 +112,69 @@ def main_menu_keyboard() -> dict[str, Any] | None:
     return build_inline_keyboard(buttons) if buttons else None
 
 
-def reminder_keyboard(reminder_type: str) -> dict[str, Any] | None:
-    if reminder_type == "daily_checkin":
-        primary_text = "Открыть дневник"
-        primary_url = build_frontend_url("/daily-checkin")
-    elif reminder_type == "asit_visit":
-        primary_text = "Открыть график АСИТ"
-        primary_url = build_frontend_url("/asit")
-    elif reminder_type == "questionnaire":
-        primary_text = "Открыть мониторинг"
-        primary_url = build_frontend_url("/daily-checkin")
-    else:
-        primary_text = "Открыть приложение"
-        primary_url = build_frontend_url("/")
+REMINDER_PRIMARY_LINKS = {
+    "daily_checkin": ("Открыть дневник", "/daily-checkin"),
+    "medication": ("Мои лекарства", "/medications"),
+    "asit_visit": ("Открыть график АСИТ", "/asit"),
+    "questionnaire": ("Открыть мониторинг", "/daily-checkin"),
+}
 
+# callback_data кнопок под напоминаниями: "<action>:<reminder_id>"
+CALLBACK_MEDICATION_TAKEN = "med_taken"
+CALLBACK_SNOOZE = "snooze"
+
+
+def build_reminder_callback(action: str, reminder_id: int) -> str:
+    return f"{action}:{reminder_id}"
+
+
+def parse_reminder_callback(data: str | None) -> tuple[str, int] | None:
+    if not data or ":" not in data:
+        return None
+    action, _, raw_id = data.partition(":")
+    if action not in (CALLBACK_MEDICATION_TAKEN, CALLBACK_SNOOZE) or not raw_id.isdigit():
+        return None
+    return action, int(raw_id)
+
+
+def reminder_keyboard(
+    reminder_type: str,
+    reminder_id: int | None = None,
+    *,
+    include_actions: bool = True,
+) -> dict[str, Any] | None:
     buttons: list[list[dict[str, str]]] = []
 
-    if primary_url:
-        buttons.append(
-            [
+    if include_actions and reminder_id is not None:
+        actions: list[dict[str, str]] = []
+        if reminder_type == "medication":
+            actions.append(
                 {
-                    "text": primary_text,
-                    "url": primary_url,
+                    "text": "✅ Принял(а)",
+                    "callback_data": build_reminder_callback(CALLBACK_MEDICATION_TAKEN, reminder_id),
                 }
-            ]
+            )
+        actions.append(
+            {
+                "text": "⏰ Через 1 час",
+                "callback_data": build_reminder_callback(CALLBACK_SNOOZE, reminder_id),
+            }
         )
+        buttons.append(actions)
+
+    primary_text, primary_path = REMINDER_PRIMARY_LINKS.get(
+        reminder_type,
+        ("Открыть приложение", "/"),
+    )
+    primary_url = build_frontend_url(primary_path)
+
+    if primary_url:
+        buttons.append([{"text": primary_text, "url": primary_url}])
 
     statistics_url = build_frontend_url("/results")
 
     if statistics_url:
-        buttons.append(
-            [
-                {
-                    "text": "Моя статистика",
-                    "url": statistics_url,
-                }
-            ]
-        )
+        buttons.append([{"text": "Моя статистика", "url": statistics_url}])
 
     return build_inline_keyboard(buttons) if buttons else None
 
@@ -279,6 +305,22 @@ async def send_telegram_message(
     return await _call_telegram_api("sendMessage", payload) is not None
 
 
+async def edit_message_reply_markup(
+    chat_id: int,
+    message_id: int,
+    reply_markup: dict[str, Any] | None,
+) -> None:
+    await _call_telegram_api(
+        "editMessageReplyMarkup",
+        {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "reply_markup": reply_markup or {"inline_keyboard": []},
+        },
+        timeout=10,
+    )
+
+
 async def answer_callback_query(
     callback_query_id: str,
     text: str | None = None,
@@ -327,9 +369,12 @@ async def send_help_message(chat_id: int) -> None:
         text=(
             "ℹ️ Какие напоминания можно получать?\n\n"
             "1. Дневник симптомов — напоминание заполнить ежедневный мониторинг.\n"
-            "2. Лекарства — напоминание о текущем лечении.\n"
+            "2. Лекарства — напоминание принять препарат; кнопка «Принял(а)» "
+            "сразу отмечает приём в журнале.\n"
             "3. АСИТ — напоминание о следующем визите или инъекции.\n"
             "4. Контрольный опрос — напоминание пройти оценку состояния.\n\n"
+            "Кнопка «Через 1 час» откладывает напоминание.\n"
+            "Если дневник за сегодня уже заполнен, напоминание о нём не придёт.\n\n"
             "Каждое напоминание создаётся в веб-приложении Allergy Tracker."
         ),
         reply_markup=main_menu_keyboard(),
