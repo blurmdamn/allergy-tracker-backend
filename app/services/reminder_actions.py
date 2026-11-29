@@ -55,7 +55,12 @@ async def _load_owned_reminder(
     return (row[0], row[1], row[2]) if row else None
 
 
-async def log_medication_taken(db: AsyncSession, reminder: Reminder, lang: str) -> str:
+async def log_medication_taken(
+    db: AsyncSession,
+    reminder: Reminder,
+    lang: str,
+    note_key: str = "intake_note",
+) -> str:
     if reminder.patient_medication_id is None:
         return t(lang, "cb_not_medication")
 
@@ -75,7 +80,7 @@ async def log_medication_taken(db: AsyncSession, reminder: Reminder, lang: str) 
         MedicationIntakeLog(
             patient_medication_id=reminder.patient_medication_id,
             logged_at=now_utc,
-            note=t(lang, "intake_note"),
+            note=t(lang, note_key),
         )
     )
     await db.commit()
@@ -139,5 +144,5 @@ async def apply_reminder_action(db: AsyncSession, *, user_id: int, reminder_id: 
 
     reminder, tz_name, lang = row
     if action == CALLBACK_MEDICATION_TAKEN:
-        return await log_medication_taken(db, reminder, lang)
+        return await log_medication_taken(db, reminder, lang, note_key="intake_note_push")
     return await snooze_reminder(db, reminder, tz_name, lang)

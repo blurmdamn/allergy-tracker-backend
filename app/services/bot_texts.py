@@ -88,6 +88,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "cb_snoozed": "Напомню в {time} ⏰",
         "cb_not_found": "Напоминание не найдено",
         "intake_note": "Отмечено в Telegram",
+        "intake_note_push": "Отмечено из уведомления",
         "push_test": "Push-уведомления работают ✅",
     },
     "en": {
@@ -157,6 +158,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "cb_snoozed": "I'll remind you at {time} ⏰",
         "cb_not_found": "Reminder not found",
         "intake_note": "Logged in Telegram",
+        "intake_note_push": "Logged from a notification",
         "push_test": "Push notifications are working ✅",
     },
     "kk": {
@@ -226,6 +228,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "cb_snoozed": "{time}-де еске саламын ⏰",
         "cb_not_found": "Еске салғыш табылмады",
         "intake_note": "Telegram-да белгіленді",
+        "intake_note_push": "Хабарландырудан белгіленді",
         "push_test": "Push-хабарландырулар жұмыс істейді ✅",
     },
 }

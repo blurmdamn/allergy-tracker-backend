@@ -128,6 +128,8 @@ async def test_reminder_sent_via_push_without_telegram(client, auth_headers, uni
             select(func.count()).where(MedicationIntakeLog.patient_medication_id == course["id"])
         )
     assert count == 1
+    logs = (await client.get(f"/me/medications/{course['id']}/logs", headers=auth_headers)).json()
+    assert logs[0]["note"] == "Отмечено из уведомления"
 
     r = await client.post("/push/action", json={"token": token, "action": "snooze"})
     assert r.status_code == 200
