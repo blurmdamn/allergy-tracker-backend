@@ -35,4 +35,10 @@ class User(Base):
         server_default=DEFAULT_TIMEZONE,
     )
 
+    # язык Telegram-бота: ru | en
+    language: Mapped[str] = mapped_column(String(8), default="ru", server_default="ru")
+
+    # общий выключатель напоминаний (пауза, не удаляя сами напоминания)
+    notifications_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

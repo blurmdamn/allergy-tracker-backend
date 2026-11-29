@@ -39,6 +39,21 @@ class ReportMedicationLogOut(BaseModel):
     note: str | None = None
 
 
+class ReportMedicationAdherenceOut(BaseModel):
+    """
+    Регулярность приёма за период: сколько приёмов отмечено против ожидаемого
+    по схеме (times_per_day × дни курса в периоде, но не позже сегодняшнего дня).
+    expected_intakes/adherence_percent = None, если схему посчитать нельзя
+    (не указано times_per_day или курс выключен без даты окончания).
+    """
+    patient_medication_id: int
+    medication_name: str
+    days_on_course: int
+    expected_intakes: int | None = None
+    logged_intakes: int
+    adherence_percent: float | None = None
+
+
 class ReportAsitPlanOut(BaseModel):
     id: int
     regimen: str
@@ -88,6 +103,8 @@ class ReportStatsOut(BaseModel):
     max_symptom_total_score: int
     max_day_total_score: int
     severe_days_count: int
+    # доля прошедших дней периода с заполненным дневником, %
+    checkin_fill_percent: float = 0.0
     active_medication_courses_count: int
     asit_events_total: int
     asit_events_done: int
@@ -102,6 +119,7 @@ class ReportSummaryOut(BaseModel):
     allergy: ReportAllergyOut
     active_medications: list[ReportMedicationCourseOut]
     medication_logs: list[ReportMedicationLogOut]
+    medication_adherence: list[ReportMedicationAdherenceOut] = []
     asit_plans: list[ReportAsitPlanOut]
     asit_events: list[ReportAsitEventOut]
     checkins: list[ReportCheckinDayOut]

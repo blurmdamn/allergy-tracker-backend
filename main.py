@@ -7,15 +7,25 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.scheduler import background_tasks
+from app.core.security import MIN_SECRET_KEY_LENGTH
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if len(settings.SECRET_KEY) < MIN_SECRET_KEY_LENGTH:
+        logger.warning(
+            "SECRET_KEY is shorter than %s characters: tokens can be brute-forced. "
+            'Generate one with: python -c "import secrets; print(secrets.token_urlsafe(48))"',
+            MIN_SECRET_KEY_LENGTH,
+        )
+
     await background_tasks.start()
     try:
         yield

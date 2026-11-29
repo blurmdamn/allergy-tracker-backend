@@ -16,9 +16,9 @@ from app.models.meds import MedicationIntakeLog
 from app.models.reminders import Reminder
 from app.models.telegram import TelegramAccount
 from app.models.users import User
+from app.services.bot_texts import t
 from app.services.telegram_service import (
     CALLBACK_MEDICATION_TAKEN,
-    CALLBACK_SNOOZE,
     answer_callback_query,
     edit_message_reply_markup,
     parse_reminder_callback,
@@ -39,10 +39,10 @@ async def _load_owned_reminder(
     db: AsyncSession,
     reminder_id: int,
     chat_id: int,
-) -> tuple[Reminder, str] | None:
-    """Напоминание и зона пользователя, если чат действительно привязан к его владельцу."""
+) -> tuple[Reminder, str, str] | None:
+    """Напоминание, зона и язык пользователя, если чат действительно привязан к его владельцу."""
     res = await db.execute(
-        select(Reminder, User.timezone)
+        select(Reminder, User.timezone, User.language)
         .join(User, User.id == Reminder.user_id)
         .join(TelegramAccount, TelegramAccount.user_id == Reminder.user_id)
         .where(
@@ -52,12 +52,12 @@ async def _load_owned_reminder(
         )
     )
     row = res.tuples().first()
-    return (row[0], row[1]) if row else None
+    return (row[0], row[1], row[2]) if row else None
 
 
-async def _log_medication_taken(db: AsyncSession, reminder: Reminder) -> str:
+async def _log_medication_taken(db: AsyncSession, reminder: Reminder, lang: str) -> str:
     if reminder.patient_medication_id is None:
-        return "Это напоминание не связано с лекарством"
+        return t(lang, "cb_not_medication")
 
     # logged_at хранится в UTC без tzinfo, как в API журнала
     now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -69,24 +69,24 @@ async def _log_medication_taken(db: AsyncSession, reminder: Reminder) -> str:
         )
     )
     if recent_res.first():
-        return "Приём уже отмечен ✅"
+        return t(lang, "cb_taken_already")
 
     db.add(
         MedicationIntakeLog(
             patient_medication_id=reminder.patient_medication_id,
             logged_at=now_utc,
-            note="Отмечено в Telegram",
+            note=t(lang, "intake_note"),
         )
     )
     await db.commit()
-    return "Приём записан ✅"
+    return t(lang, "cb_taken")
 
 
-async def _snooze(db: AsyncSession, reminder: Reminder, tz_name: str) -> str:
+async def _snooze(db: AsyncSession, reminder: Reminder, tz_name: str, lang: str) -> str:
     snoozed_until = local_now(tz_name) + SNOOZE_DELAY
     reminder.snoozed_until = snoozed_until
     await db.commit()
-    return f"Напомню в {snoozed_until.strftime('%H:%M')} ⏰"
+    return t(lang, "cb_snoozed", time=snoozed_until.strftime("%H:%M"))
 
 
 async def process_reminder_callback(db: AsyncSession, callback_query: dict[str, Any]) -> None:
@@ -106,22 +106,20 @@ async def process_reminder_callback(db: AsyncSession, callback_query: dict[str, 
     owned = await _load_owned_reminder(db, reminder_id, int(chat_id))
 
     if owned is None:
-        text = "Напоминание не найдено"
+        text = t((callback_query.get("from") or {}).get("language_code"), "cb_not_found")
     else:
-        reminder, tz_name = owned
+        reminder, tz_name, lang = owned
         if action == CALLBACK_MEDICATION_TAKEN:
-            text = await _log_medication_taken(db, reminder)
-        elif action == CALLBACK_SNOOZE:
-            text = await _snooze(db, reminder, tz_name)
-        else:  # pragma: no cover — parse_reminder_callback пропускает только известные
-            text = "Неизвестное действие"
+            text = await _log_medication_taken(db, reminder, lang)
+        else:
+            text = await _snooze(db, reminder, tz_name, lang)
 
         if message_id:
             # убираем кнопки действий, ссылки на приложение оставляем
             await edit_message_reply_markup(
                 int(chat_id),
                 int(message_id),
-                reminder_keyboard(reminder.type, include_actions=False),
+                reminder_keyboard(reminder.type, include_actions=False, lang=lang),
             )
 
     if callback_query_id:

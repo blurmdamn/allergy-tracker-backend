@@ -33,6 +33,20 @@ def verify_password(password: str, password_hash: str) -> bool:
     return pwd_context.verify(password, password_hash)
 
 
+MIN_SECRET_KEY_LENGTH = 32
+
+# bcrypt учитывает только первые 72 байта пароля
+MAX_PASSWORD_BYTES = 72
+
+
+def validate_password_strength(password: str) -> str:
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        raise ValueError(f"Password must be at most {MAX_PASSWORD_BYTES} bytes")
+    if password.strip() != password or not password.strip():
+        raise ValueError("Password must not start or end with spaces")
+    return password
+
+
 def verify_password_dummy(password: str) -> None:
     pwd_context.verify(password, _DUMMY_PASSWORD_HASH)
 
@@ -99,12 +113,14 @@ def create_access_token(user_id: int, role: str) -> str:
     )
 
 
-def create_refresh_token(user_id: int, role: str) -> str:
+def create_refresh_token(user_id: int, role: str, password_hash: str) -> str:
+    # отпечаток пароля: после смены/сброса пароля старые refresh-токены
+    # (другие устройства, украденные токены) перестают работать
     return _create_token(
         subject=str(user_id),
         token_type=REFRESH_TOKEN_TYPE,
         expires_delta=timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
-        extra={"role": role},
+        extra={"role": role, "pwd": password_fingerprint(password_hash)},
     )
 
 

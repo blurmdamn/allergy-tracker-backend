@@ -140,7 +140,8 @@ async def test_repeating_reminders_are_sent_again(client, auth_headers, unique_e
     now = datetime(2030, 6, 10, 12, 0)  # UTC; у пользователя Asia/Almaty -> 17:00
 
     async with AsyncSessionLocal() as db:
-        db.add(TelegramAccount(user_id=user_id, link_token=f"t-{user_id}", chat_id=10_000_000 + user_id))
+        own_chat_id = 10_000_000 + user_id
+        db.add(TelegramAccount(user_id=user_id, link_token=f"t-{user_id}", chat_id=own_chat_id))
         daily = Reminder(user_id=user_id, type="daily_checkin", repeat_type="daily",
                          message="daily", scheduled_at=datetime(2030, 6, 10, 9, 0))
         once = Reminder(user_id=user_id, type="custom", repeat_type="none",
@@ -157,7 +158,8 @@ async def test_repeating_reminders_are_sent_again(client, auth_headers, unique_e
         send.reset_mock()
         async with AsyncSessionLocal() as db:
             await send_due_reminders(db, now=at)
-        return [c.kwargs["chat_id"] for c in send.await_args_list]
+        # только отправки этому пользователю: в общей тестовой БД есть и чужие напоминания
+        return [c.kwargs["chat_id"] for c in send.await_args_list if c.kwargs["chat_id"] == own_chat_id]
 
     async def load(reminder_id: int) -> Reminder:
         async with AsyncSessionLocal() as db:

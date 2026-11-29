@@ -17,6 +17,7 @@ from app.models.checkins import (
 )
 from app.models.meds import PatientMedication
 from app.models.users import User
+from app.services.user_data import delete_checkins
 from app.schemas.checkins import (
     CalendarDayOut,
     CalendarMonthOut,
@@ -377,6 +378,22 @@ async def upsert_my_checkin(
     await db.refresh(checkin)
 
     return await _serialize_checkin(checkin, db)
+
+
+@router.delete("/{checkin_date}")
+async def delete_my_checkin(
+    checkin_date: date,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    checkin = await _get_owned_checkin(user.id, checkin_date, db)
+    if not checkin:
+        raise HTTPException(status_code=404, detail="Check-in not found")
+
+    await delete_checkins(db, [checkin.id])
+    await db.commit()
+
+    return {"message": "Check-in deleted"}
 
 
 @router.get("/calendar/month", response_model=CalendarMonthOut)

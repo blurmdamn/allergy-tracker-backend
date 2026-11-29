@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from secrets import token_urlsafe
 from typing import Any
 
@@ -11,6 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.telegram import TelegramAccount
+from app.models.users import User
+from app.services.auto_reminders import ensure_daily_checkin_reminder
+from app.services.bot_texts import (
+    DEFAULT_LANGUAGE,
+    LANGUAGE_NAMES,
+    SUPPORTED_LANGUAGES,
+    normalize_language,
+    t,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,47 +85,42 @@ def build_inline_keyboard(buttons: list[list[dict[str, str]]]) -> dict[str, Any]
     }
 
 
-def main_menu_keyboard() -> dict[str, Any] | None:
+CALLBACK_HELP = "help_reminders"
+CALLBACK_UNLINK_INFO = "unlink_info"
+CALLBACK_CHOOSE_LANGUAGE = "choose_lang"
+CALLBACK_SET_LANGUAGE_PREFIX = "lang:"
+
+
+def main_menu_keyboard(lang: str | None = None) -> dict[str, Any]:
     buttons: list[list[dict[str, str]]] = []
 
     app_url = build_frontend_url("/")
-
     if app_url:
-        buttons.append(
+        buttons.append([{"text": t(lang, "btn_open_app"), "url": app_url}])
+
+    buttons.append([{"text": t(lang, "btn_what_get"), "callback_data": CALLBACK_HELP}])
+    buttons.append([{"text": t(lang, "btn_how_unlink"), "callback_data": CALLBACK_UNLINK_INFO}])
+    buttons.append([{"text": t(lang, "btn_language"), "callback_data": CALLBACK_CHOOSE_LANGUAGE}])
+
+    return build_inline_keyboard(buttons)
+
+
+def language_keyboard() -> dict[str, Any]:
+    return build_inline_keyboard(
+        [
             [
-                {
-                    "text": "Открыть Allergy Tracker",
-                    "url": app_url,
-                }
+                {"text": LANGUAGE_NAMES[code], "callback_data": f"{CALLBACK_SET_LANGUAGE_PREFIX}{code}"}
+                for code in SUPPORTED_LANGUAGES
             ]
-        )
-
-    buttons.append(
-        [
-            {
-                "text": "Что я буду получать?",
-                "callback_data": "help_reminders",
-            }
         ]
     )
-
-    buttons.append(
-        [
-            {
-                "text": "Как отключить Telegram?",
-                "callback_data": "unlink_info",
-            }
-        ]
-    )
-
-    return build_inline_keyboard(buttons) if buttons else None
 
 
 REMINDER_PRIMARY_LINKS = {
-    "daily_checkin": ("Открыть дневник", "/daily-checkin"),
-    "medication": ("Мои лекарства", "/medications"),
-    "asit_visit": ("Открыть график АСИТ", "/asit"),
-    "questionnaire": ("Открыть мониторинг", "/daily-checkin"),
+    "daily_checkin": ("btn_open_diary", "/daily-checkin"),
+    "medication": ("btn_my_meds", "/medications"),
+    "asit_visit": ("btn_asit", "/asit"),
+    "questionnaire": ("btn_monitoring", "/daily-checkin"),
 }
 
 # callback_data кнопок под напоминаниями: "<action>:<reminder_id>"
@@ -142,6 +146,7 @@ def reminder_keyboard(
     reminder_id: int | None = None,
     *,
     include_actions: bool = True,
+    lang: str | None = None,
 ) -> dict[str, Any] | None:
     buttons: list[list[dict[str, str]]] = []
 
@@ -150,31 +155,28 @@ def reminder_keyboard(
         if reminder_type == "medication":
             actions.append(
                 {
-                    "text": "✅ Принял(а)",
+                    "text": t(lang, "btn_taken"),
                     "callback_data": build_reminder_callback(CALLBACK_MEDICATION_TAKEN, reminder_id),
                 }
             )
         actions.append(
             {
-                "text": "⏰ Через 1 час",
+                "text": t(lang, "btn_snooze"),
                 "callback_data": build_reminder_callback(CALLBACK_SNOOZE, reminder_id),
             }
         )
         buttons.append(actions)
 
-    primary_text, primary_path = REMINDER_PRIMARY_LINKS.get(
-        reminder_type,
-        ("Открыть приложение", "/"),
-    )
+    primary_key, primary_path = REMINDER_PRIMARY_LINKS.get(reminder_type, ("btn_open_app", "/"))
     primary_url = build_frontend_url(primary_path)
 
     if primary_url:
-        buttons.append([{"text": primary_text, "url": primary_url}])
+        buttons.append([{"text": t(lang, primary_key), "url": primary_url}])
 
     statistics_url = build_frontend_url("/results")
 
     if statistics_url:
-        buttons.append([{"text": "Моя статистика", "url": statistics_url}])
+        buttons.append([{"text": t(lang, "btn_stats"), "url": statistics_url}])
 
     return build_inline_keyboard(buttons) if buttons else None
 
@@ -335,63 +337,48 @@ async def answer_callback_query(
     await _call_telegram_api("answerCallbackQuery", payload, timeout=10)
 
 
-async def send_start_success_message(chat_id: int) -> None:
+async def send_start_success_message(
+    chat_id: int,
+    checkin_reminder_time: str | None = None,
+    lang: str | None = None,
+) -> None:
+    text = t(lang, "start_success")
+    if checkin_reminder_time:
+        text += t(lang, "start_checkin_reminder", time=checkin_reminder_time)
+    text += t(lang, "start_settings_hint")
+
+    await send_telegram_message(chat_id=chat_id, text=text, reply_markup=main_menu_keyboard(lang))
+
+
+async def send_start_failed_message(chat_id: int, lang: str | None = None) -> None:
+    await send_telegram_message(chat_id=chat_id, text=t(lang, "start_failed"))
+
+
+async def send_help_message(chat_id: int, lang: str | None = None) -> None:
+    await send_telegram_message(chat_id=chat_id, text=t(lang, "help"), reply_markup=main_menu_keyboard(lang))
+
+
+async def send_unlink_info_message(chat_id: int, lang: str | None = None) -> None:
     await send_telegram_message(
         chat_id=chat_id,
-        text=(
-            "✅ Telegram успешно подключён к Allergy Tracker.\n\n"
-            "Теперь вы сможете получать напоминания:\n"
-            "• заполнить дневник симптомов;\n"
-            "• принять лекарство;\n"
-            "• запланировать визит по АСИТ;\n"
-            "• пройти контрольный опрос.\n\n"
-            "Настроить напоминания можно на странице «Настройка напоминаний»."
-        ),
-        reply_markup=main_menu_keyboard(),
+        text=t(lang, "unlink_info"),
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
-async def send_start_failed_message(chat_id: int) -> None:
-    await send_telegram_message(
-        chat_id=chat_id,
-        text=(
-            "Не удалось привязать Telegram.\n\n"
-            "Откройте страницу «Настройка напоминаний» в Allergy Tracker "
-            "и отсканируйте QR-код ещё раз."
-        ),
-        reply_markup=None,
+async def get_linked_user(db: AsyncSession, chat_id: int) -> User | None:
+    res = await db.execute(
+        select(User)
+        .join(TelegramAccount, TelegramAccount.user_id == User.id)
+        .where(TelegramAccount.chat_id == chat_id, TelegramAccount.is_active.is_(True))
     )
+    return res.scalars().first()
 
 
-async def send_help_message(chat_id: int) -> None:
-    await send_telegram_message(
-        chat_id=chat_id,
-        text=(
-            "ℹ️ Какие напоминания можно получать?\n\n"
-            "1. Дневник симптомов — напоминание заполнить ежедневный мониторинг.\n"
-            "2. Лекарства — напоминание принять препарат; кнопка «Принял(а)» "
-            "сразу отмечает приём в журнале.\n"
-            "3. АСИТ — напоминание о следующем визите или инъекции.\n"
-            "4. Контрольный опрос — напоминание пройти оценку состояния.\n\n"
-            "Кнопка «Через 1 час» откладывает напоминание.\n"
-            "Если дневник за сегодня уже заполнен, напоминание о нём не придёт.\n\n"
-            "Каждое напоминание создаётся в веб-приложении Allergy Tracker."
-        ),
-        reply_markup=main_menu_keyboard(),
-    )
-
-
-async def send_unlink_info_message(chat_id: int) -> None:
-    await send_telegram_message(
-        chat_id=chat_id,
-        text=(
-            "Отключить Telegram можно в веб-приложении на странице "
-            "«Настройка напоминаний».\n\n"
-            "Это сделано для безопасности: отключение выполняется только "
-            "из авторизованного аккаунта."
-        ),
-        reply_markup=main_menu_keyboard(),
-    )
+async def resolve_chat_language(db: AsyncSession, chat_id: int, telegram_language: str | None) -> str:
+    """Язык привязанного пользователя, иначе — язык интерфейса Telegram."""
+    user = await get_linked_user(db, chat_id)
+    return normalize_language(user.language if user else telegram_language)
 
 
 async def get_telegram_updates(
@@ -446,6 +433,7 @@ async def process_telegram_start_message(
     token: str,
     username: str | None,
     first_name: str | None,
+    language_code: str | None = None,
 ) -> bool:
     res = await db.execute(
         select(TelegramAccount).where(TelegramAccount.link_token == token)
@@ -453,7 +441,7 @@ async def process_telegram_start_message(
     account = res.scalar_one_or_none()
 
     if not account:
-        await send_start_failed_message(chat_id)
+        await send_start_failed_message(chat_id, lang=normalize_language(language_code))
         return False
 
     # chat_id уникален: если этот чат уже привязан к другому аккаунту,
@@ -472,37 +460,105 @@ async def process_telegram_start_message(
     account.chat_id = chat_id
     account.username = username
     account.first_name = first_name
-    account.linked_at = datetime.utcnow()
+    account.language_code = language_code
+    account.linked_at = datetime.now(timezone.utc).replace(tzinfo=None)
     account.is_active = True
     # Ссылка одноразовая: иначе любой, кто увидел QR-код/ссылку,
     # смог бы позже перепривязать напоминания к своему чату.
     account.link_token = generate_link_token()
 
+    checkin_reminder = await ensure_daily_checkin_reminder(db, account.user_id)
+    user = await db.get(User, account.user_id)
+    lang = user.language if user else None
+
     await db.commit()
 
-    await send_start_success_message(chat_id)
+    await send_start_success_message(
+        chat_id,
+        checkin_reminder_time=checkin_reminder.scheduled_at.strftime("%H:%M") if checkin_reminder else None,
+        lang=lang,
+    )
 
     return True
 
 
-async def process_callback_query(callback_query: dict[str, Any]) -> None:
+async def process_callback_query(db: AsyncSession, callback_query: dict[str, Any]) -> None:
     callback_query_id = callback_query.get("id")
-    data = callback_query.get("data")
+    data = callback_query.get("data") or ""
 
     message = callback_query.get("message") or {}
-    chat = message.get("chat") or {}
-    chat_id = chat.get("id")
+    chat_id = (message.get("chat") or {}).get("id")
+    telegram_language = (callback_query.get("from") or {}).get("language_code")
+
+    if not chat_id:
+        if callback_query_id:
+            await answer_callback_query(callback_query_id)
+        return
+
+    chat_id = int(chat_id)
+
+    if data.startswith(CALLBACK_SET_LANGUAGE_PREFIX):
+        text = await set_chat_language(db, chat_id, data.removeprefix(CALLBACK_SET_LANGUAGE_PREFIX))
+        if callback_query_id:
+            await answer_callback_query(callback_query_id, text=text)
+        if message.get("message_id"):
+            lang = await resolve_chat_language(db, chat_id, telegram_language)
+            await send_help_message(chat_id=chat_id, lang=lang)
+        return
 
     if callback_query_id:
         await answer_callback_query(callback_query_id)
 
-    if not chat_id:
-        return
+    lang = await resolve_chat_language(db, chat_id, telegram_language)
 
-    if data == "help_reminders":
-        await send_help_message(chat_id=int(chat_id))
-        return
+    if data == CALLBACK_HELP:
+        await send_help_message(chat_id=chat_id, lang=lang)
+    elif data == CALLBACK_UNLINK_INFO:
+        await send_unlink_info_message(chat_id=chat_id, lang=lang)
+    elif data == CALLBACK_CHOOSE_LANGUAGE:
+        await send_telegram_message(
+            chat_id=chat_id,
+            text=t(lang, "choose_language"),
+            reply_markup=language_keyboard(),
+        )
 
-    if data == "unlink_info":
-        await send_unlink_info_message(chat_id=int(chat_id))
-        return
+
+async def set_chat_language(db: AsyncSession, chat_id: int, code: str) -> str:
+    """Меняет язык бота привязанному пользователю; возвращает текст подтверждения."""
+    if code not in SUPPORTED_LANGUAGES:
+        code = DEFAULT_LANGUAGE
+
+    user = await get_linked_user(db, chat_id)
+    if user is None:
+        return t(code, "language_not_linked")
+
+    user.language = code
+    await db.commit()
+    return t(code, "language_changed")
+
+
+def extract_command(message_text: str | None) -> str | None:
+    """'/help@my_bot' -> 'help'; не команда -> None."""
+    if not message_text or not message_text.startswith("/"):
+        return None
+    return message_text.strip().split(maxsplit=1)[0].split("@", 1)[0][1:].lower() or None
+
+
+async def process_command(
+    db: AsyncSession,
+    *,
+    chat_id: int,
+    command: str,
+    telegram_language: str | None,
+) -> None:
+    """Команды без токена: /start, /help, /language."""
+    lang = await resolve_chat_language(db, chat_id, telegram_language)
+
+    if command in ("start", "help"):
+        await send_help_message(chat_id=chat_id, lang=lang)
+    elif command == "language":
+        await send_telegram_message(
+            chat_id=chat_id,
+            text=t(lang, "choose_language"),
+            reply_markup=language_keyboard(),
+        )
