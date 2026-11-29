@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_db
@@ -71,6 +71,15 @@ async def unlink_my_telegram(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    # аккаунт, созданный через Telegram, без почты и Google: отвязка
+    # отрезала бы единственный способ входа
+    can_login_otherwise = bool(user.email and user.password_hash) or bool(user.google_sub)
+    if not can_login_otherwise:
+        raise HTTPException(
+            status_code=400,
+            detail="Telegram is the only way to sign in to this account",
+        )
+
     await unlink_telegram_account(db=db, user_id=user.id)
 
     return {"message": "Telegram disconnected"}

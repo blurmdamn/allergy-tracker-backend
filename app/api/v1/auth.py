@@ -30,10 +30,23 @@ from app.schemas.users import (
     RefreshRequest,
     ResetPasswordRequest,
     TokenPair,
+    AuthProvidersOut,
+    GoogleLoginRequest,
+    RegisterOut,
+    SocialLoginOut,
+    TelegramLoginRequest,
     UserLogin,
     UserOut,
     UserRegister,
 )
+from app.services.social_auth import (
+    SocialAuthError,
+    is_google_login_configured,
+    is_telegram_login_configured,
+    verify_google_credential,
+    verify_telegram_login,
+)
+from app.services.social_login import login_with_google, login_with_telegram
 
 logger = logging.getLogger(__name__)
 
@@ -65,10 +78,18 @@ def _issue_tokens(user: User) -> TokenPair:
 
 
 def _user_out(user: User) -> UserOut:
-    return UserOut(id=user.id, email=user.email, role=user.role, timezone=user.timezone)
+    return UserOut(
+        id=user.id,
+        email=user.email,
+        role=user.role,
+        timezone=user.timezone,
+        language=user.language,
+        has_password=bool(user.password_hash),
+        onboarding_completed=user.onboarding_completed_at is not None,
+    )
 
 
-@router.post("/register", response_model=UserOut)
+@router.post("/register", response_model=RegisterOut)
 async def register(payload: UserRegister, request: Request, db: AsyncSession = Depends(get_db)):
     rate_limit.register_by_ip.hit(rate_limit.client_ip(request))
 
@@ -95,7 +116,7 @@ async def register(payload: UserRegister, request: Request, db: AsyncSession = D
         raise HTTPException(status_code=400, detail="Email already registered")
 
     await db.refresh(user)
-    return _user_out(user)
+    return RegisterOut(**_user_out(user).model_dump(), **_issue_tokens(user).model_dump())
 
 
 @router.post("/login", response_model=TokenPair)
@@ -157,11 +178,12 @@ async def change_password(
     Меняет пароль и возвращает новую пару токенов.
     Refresh-токены, выданные до смены пароля (другие устройства), перестают работать.
     """
-    rate_limit.password_check_by_user.check(str(user.id))
+    if user.password_hash:
+        rate_limit.password_check_by_user.check(str(user.id))
 
-    if not verify_password(payload.current_password, user.password_hash):
-        rate_limit.password_check_by_user.record(str(user.id))
-        raise HTTPException(status_code=400, detail="Current password is incorrect")
+        if not payload.current_password or not verify_password(payload.current_password, user.password_hash):
+            rate_limit.password_check_by_user.record(str(user.id))
+            raise HTTPException(status_code=400, detail="Current password is incorrect")
 
     if payload.new_password == payload.current_password:
         raise HTTPException(status_code=400, detail="New password must differ from the current one")
@@ -237,3 +259,53 @@ async def reset_password(
     rate_limit.failed_login_by_email.reset(_normalize_email(user.email))
 
     return {"message": "Password successfully updated"}
+
+
+@router.get("/providers", response_model=AuthProvidersOut)
+async def auth_providers():
+    """Какие кнопки входа показывать на фронтенде."""
+    return AuthProvidersOut(
+        google_client_id=settings.GOOGLE_CLIENT_ID if is_google_login_configured() else None,
+        telegram_bot_username=(
+            settings.TELEGRAM_BOT_USERNAME.removeprefix("@") if is_telegram_login_configured() else None
+        ),
+    )
+
+
+@router.post("/telegram", response_model=SocialLoginOut)
+async def login_telegram(payload: TelegramLoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """
+    Вход/регистрация через Telegram Login Widget.
+    Новый аккаунт сразу получает привязанный бот — QR-код не нужен.
+    """
+    rate_limit.login_by_ip.hit(rate_limit.client_ip(request))
+
+    try:
+        identity = verify_telegram_login(payload.model_dump())
+    except SocialAuthError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+
+    user, is_new = await login_with_telegram(
+        db, identity, timezone=payload.timezone, language=payload.language
+    )
+    if not user.is_active:
+        raise HTTPException(status_code=401, detail="Account is disabled")
+    return SocialLoginOut(**_issue_tokens(user).model_dump(), is_new_user=is_new)
+
+
+@router.post("/google", response_model=SocialLoginOut)
+async def login_google(payload: GoogleLoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """Вход/регистрация через Google. Аккаунт с тем же подтверждённым email связывается."""
+    rate_limit.login_by_ip.hit(rate_limit.client_ip(request))
+
+    try:
+        identity = await verify_google_credential(payload.credential)
+    except SocialAuthError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+
+    user, is_new = await login_with_google(
+        db, identity, timezone=payload.timezone, language=payload.language
+    )
+    if not user.is_active:
+        raise HTTPException(status_code=401, detail="Account is disabled")
+    return SocialLoginOut(**_issue_tokens(user).model_dump(), is_new_user=is_new)

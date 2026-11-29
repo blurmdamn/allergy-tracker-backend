@@ -1,11 +1,12 @@
 from datetime import time
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_db
 from app.core.timezones import local_now
+from app.models.push import PushSubscription
 from app.models.reminders import Reminder
 from app.models.telegram import TelegramAccount
 from app.models.users import User
@@ -47,6 +48,9 @@ async def _settings_out(db: AsyncSession, user: User) -> NotificationSettingsOut
         timezone=user.timezone,
         checkin_reminder_time=active.scheduled_at.time() if active else None,
         telegram_linked=linked_res.first() is not None,
+        push_devices=await db.scalar(
+            select(func.count()).select_from(PushSubscription).where(PushSubscription.user_id == user.id)
+        ) or 0,
     )
 
 

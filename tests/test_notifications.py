@@ -39,7 +39,8 @@ def test_bot_texts_have_same_keys():
 
 def test_language_helpers():
     assert normalize_language("en-US") == "en"
-    assert normalize_language("kk") == "ru"
+    assert normalize_language("kk") == "kk"
+    assert normalize_language("de") == "ru"
     assert normalize_language(None) == "ru"
     assert t("en", "cb_snoozed", time="10:00") == "I'll remind you at 10:00 ⏰"
     assert extract_command("/language@my_bot") == "language"
@@ -105,6 +106,7 @@ async def test_notification_settings(client, auth_headers):
         "timezone": "Asia/Almaty",
         "checkin_reminder_time": None,
         "telegram_linked": False,
+        "push_devices": 0,
     }
 
     r = await client.put(
