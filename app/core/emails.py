@@ -7,6 +7,8 @@ import ssl
 from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
 
+import certifi
+
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -37,7 +39,9 @@ def build_message(to_email: str, subject: str, html: str, text: str | None) -> E
 
 
 def _send_smtp_sync(message: EmailMessage) -> None:
-    context = ssl.create_default_context()
+    # сертификаты из certifi: Python с python.org на macOS (и некоторые серверы)
+    # не видит системных сертификатов и падает с CERTIFICATE_VERIFY_FAILED
+    context = ssl.create_default_context(cafile=certifi.where())
 
     if settings.SMTP_SSL:
         server = smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=SMTP_TIMEOUT_SECONDS, context=context)
