@@ -1,6 +1,9 @@
 from datetime import date
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+Sex = Literal["female", "male", "other"]
 
 
 class ProfileOut(BaseModel):
@@ -10,6 +13,6 @@ class ProfileOut(BaseModel):
 
 
 class ProfileUpdate(BaseModel):
-    full_name: str | None = None
+    full_name: str | None = Field(default=None, max_length=255)
     birth_date: date | None = None
-    sex: str | None = None
+    sex: Sex | None = None

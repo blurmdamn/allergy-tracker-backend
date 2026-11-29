@@ -19,7 +19,7 @@ class DailyCheckinAnswerIn(BaseModel):
     score_value: int | None = Field(default=None, ge=0, le=3)
     bool_value: bool | None = None
     text_value: str | None = None
-    choice_value: str | None = None
+    choice_value: str | None = Field(default=None, max_length=100)
     choice_values_json: str | None = None
 
 

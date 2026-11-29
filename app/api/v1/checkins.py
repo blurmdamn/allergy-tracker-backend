@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from datetime import date
 import calendar
+from collections import defaultdict
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import delete, extract, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_db
@@ -57,23 +58,21 @@ def get_severity_level(symptom_total_score: int) -> str:
 
 
 def calculate_medication_score(usages_count: int) -> int:
-    if usages_count <= 0:
-        return 0
-    if usages_count == 1:
-        return 1
-    if usages_count >= 2:
-        return 2
-    return 0
+    """0 препаратов -> 0, один -> 1, два и более -> 2."""
+    return max(0, min(usages_count, 2))
 
 
-async def _get_questions_map(db: AsyncSession) -> dict[str, CheckinQuestion]:
+async def _get_active_questions(db: AsyncSession) -> list[CheckinQuestion]:
     res = await db.execute(
         select(CheckinQuestion)
         .where(CheckinQuestion.is_active.is_(True))
         .order_by(CheckinQuestion.sort_order.asc(), CheckinQuestion.id.asc())
     )
-    questions = res.scalars().all()
-    return {q.code: q for q in questions}
+    return list(res.scalars().all())
+
+
+async def _get_questions_map(db: AsyncSession) -> dict[str, CheckinQuestion]:
+    return {q.code: q for q in await _get_active_questions(db)}
 
 
 async def _get_owned_checkin(
@@ -90,21 +89,23 @@ async def _get_owned_checkin(
     return res.scalar_one_or_none()
 
 
-async def _get_owned_patient_medications_map(
-    user_id: int,
-    db: AsyncSession,
-) -> dict[int, PatientMedication]:
+async def _get_owned_patient_medication_ids(user_id: int, db: AsyncSession) -> set[int]:
     res = await db.execute(
-        select(PatientMedication).where(PatientMedication.user_id == user_id)
+        select(PatientMedication.id).where(PatientMedication.user_id == user_id)
     )
-    meds = res.scalars().all()
-    return {m.id: m for m in meds}
+    return set(res.scalars().all())
 
 
-async def _serialize_checkin(
-    checkin: DailyCheckin,
+async def _serialize_checkins(
+    checkins: list[DailyCheckin],
     db: AsyncSession,
-) -> DailyCheckinOut:
+) -> list[DailyCheckinOut]:
+    """Сериализует пачку check-in'ов двумя запросами (без N+1)."""
+    if not checkins:
+        return []
+
+    checkin_ids = [c.id for c in checkins]
+
     answers_res = await db.execute(
         select(
             DailyCheckinAnswer,
@@ -113,34 +114,12 @@ async def _serialize_checkin(
             CheckinQuestion.answer_type,
         )
         .join(CheckinQuestion, CheckinQuestion.id == DailyCheckinAnswer.question_id)
-        .where(DailyCheckinAnswer.checkin_id == checkin.id)
+        .where(DailyCheckinAnswer.checkin_id.in_(checkin_ids))
         .order_by(CheckinQuestion.sort_order.asc(), CheckinQuestion.id.asc())
     )
-    answers_rows = answers_res.all()
-
-    med_res = await db.execute(
-        select(DailyMedicationUsage)
-        .where(DailyMedicationUsage.checkin_id == checkin.id)
-        .order_by(DailyMedicationUsage.id.asc())
-    )
-    medication_usage = med_res.scalars().all()
-
-    return DailyCheckinOut(
-        id=checkin.id,
-        checkin_date=checkin.checkin_date,
-        nasal_score=checkin.nasal_score,
-        ocular_score=checkin.ocular_score,
-        symptom_total_score=checkin.symptom_total_score,
-        medication_score=checkin.medication_score,
-        day_total_score=checkin.day_total_score,
-        severity_level=checkin.severity_level,
-        wellbeing_score=checkin.wellbeing_score,
-        activity_impact_score=checkin.activity_impact_score,
-        sleep_impact_score=checkin.sleep_impact_score,
-        had_allergen_contact=checkin.had_allergen_contact,
-        trigger_note=checkin.trigger_note,
-        note=checkin.note,
-        answers=[
+    answers_by_checkin: dict[int, list[DailyCheckinAnswerOut]] = defaultdict(list)
+    for answer, code, domain, answer_type in answers_res.tuples().all():
+        answers_by_checkin[answer.checkin_id].append(
             DailyCheckinAnswerOut(
                 question_code=code,
                 domain=domain,
@@ -151,23 +130,47 @@ async def _serialize_checkin(
                 choice_value=answer.choice_value,
                 choice_values_json=answer.choice_values_json,
             )
-            for answer, code, domain, answer_type in answers_rows
-        ],
-        medication_usage=[
-            DailyMedicationUsageOut.model_validate(item)
-            for item in medication_usage
-        ],
+        )
+
+    med_res = await db.execute(
+        select(DailyMedicationUsage)
+        .where(DailyMedicationUsage.checkin_id.in_(checkin_ids))
+        .order_by(DailyMedicationUsage.id.asc())
     )
+    usage_by_checkin: dict[int, list[DailyMedicationUsageOut]] = defaultdict(list)
+    for usage in med_res.scalars().all():
+        usage_by_checkin[usage.checkin_id].append(DailyMedicationUsageOut.model_validate(usage))
+
+    return [
+        DailyCheckinOut(
+            id=checkin.id,
+            checkin_date=checkin.checkin_date,
+            nasal_score=checkin.nasal_score,
+            ocular_score=checkin.ocular_score,
+            symptom_total_score=checkin.symptom_total_score,
+            medication_score=checkin.medication_score,
+            day_total_score=checkin.day_total_score,
+            severity_level=checkin.severity_level,
+            wellbeing_score=checkin.wellbeing_score,
+            activity_impact_score=checkin.activity_impact_score,
+            sleep_impact_score=checkin.sleep_impact_score,
+            had_allergen_contact=checkin.had_allergen_contact,
+            trigger_note=checkin.trigger_note,
+            note=checkin.note,
+            answers=answers_by_checkin[checkin.id],
+            medication_usage=usage_by_checkin[checkin.id],
+        )
+        for checkin in checkins
+    ]
+
+
+async def _serialize_checkin(checkin: DailyCheckin, db: AsyncSession) -> DailyCheckinOut:
+    return (await _serialize_checkins([checkin], db))[0]
 
 
 @router.get("/questions", response_model=list[CheckinQuestionOut])
 async def list_checkin_questions(db: AsyncSession = Depends(get_db)):
-    res = await db.execute(
-        select(CheckinQuestion)
-        .where(CheckinQuestion.is_active.is_(True))
-        .order_by(CheckinQuestion.sort_order.asc(), CheckinQuestion.id.asc())
-    )
-    return [CheckinQuestionOut.model_validate(q) for q in res.scalars().all()]
+    return [CheckinQuestionOut.model_validate(q) for q in await _get_active_questions(db)]
 
 
 @router.get("/{checkin_date}", response_model=DailyCheckinOut)
@@ -190,7 +193,7 @@ async def upsert_my_checkin(
     db: AsyncSession = Depends(get_db),
 ):
     questions_map = await _get_questions_map(db)
-    owned_medications_map = await _get_owned_patient_medications_map(user.id, db)
+    owned_medication_ids = await _get_owned_patient_medication_ids(user.id, db)
 
     # validate answers
     seen_question_codes: set[str] = set()
@@ -294,7 +297,7 @@ async def upsert_my_checkin(
             )
         seen_medication_ids.add(med_item.patient_medication_id)
 
-        if med_item.patient_medication_id not in owned_medications_map:
+        if med_item.patient_medication_id not in owned_medication_ids:
             raise HTTPException(
                 status_code=400,
                 detail=f"Medication course {med_item.patient_medication_id} does not belong to current user",
@@ -424,9 +427,4 @@ async def list_my_checkins(
         .where(DailyCheckin.user_id == user.id)
         .order_by(DailyCheckin.checkin_date.desc(), DailyCheckin.id.desc())
     )
-    checkins = res.scalars().all()
-
-    result: list[DailyCheckinOut] = []
-    for item in checkins:
-        result.append(await _serialize_checkin(item, db))
-    return result
+    return await _serialize_checkins(list(res.scalars().all()), db)

@@ -8,7 +8,7 @@ class AsitPlanCreate(BaseModel):
     target_allergen_code: str | None = None
     medication_code: str | None = None
     interval_days: int | None = None
-    dose_unit: str | None = None
+    dose_unit: str | None = Field(default=None, max_length=32)
     started_at: date | None = None
 
 
@@ -17,7 +17,7 @@ class AsitPlanUpdate(BaseModel):
     target_allergen_code: str | None = None
     medication_code: str | None = None
     interval_days: int | None = None
-    dose_unit: str | None = None
+    dose_unit: str | None = Field(default=None, max_length=32)
     started_at: date | None = None
     is_active: bool | None = None
 
@@ -30,23 +30,23 @@ class AsitPlanOut(BaseModel):
     target_allergen_code: str | None = None
     medication_code: str | None = None
     interval_days: int | None = None
-    dose_unit: str | None = None
+    dose_unit: str | None = Field(default=None, max_length=32)
     started_at: date | None = None
     is_active: bool
 
 
 class AsitEventCreate(BaseModel):
     planned_date: date
-    dose_value: str | None = None
-    note: str | None = None
+    dose_value: str | None = Field(default=None, max_length=64)
+    note: str | None = Field(default=None, max_length=512)
 
 
 class AsitEventUpdate(BaseModel):
     planned_date: date | None = None
     actual_date: date | None = None
-    dose_value: str | None = None
+    dose_value: str | None = Field(default=None, max_length=64)
     status: str | None = None
-    note: str | None = None
+    note: str | None = Field(default=None, max_length=512)
 
 
 class AsitEventOut(BaseModel):
@@ -55,6 +55,6 @@ class AsitEventOut(BaseModel):
     id: int
     planned_date: date
     actual_date: date | None = None
-    dose_value: str | None = None
+    dose_value: str | None = Field(default=None, max_length=64)
     status: str
     note: str | None = None

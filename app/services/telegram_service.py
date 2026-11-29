@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from secrets import token_urlsafe
 from typing import Any
@@ -10,6 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.telegram import TelegramAccount
+
+logger = logging.getLogger(__name__)
+
+# Long polling: Telegram держит запрос открытым до N секунд, пока не появятся апдейты.
+TELEGRAM_LONG_POLL_TIMEOUT_SECONDS = 25
 
 
 def is_telegram_configured() -> bool:
@@ -171,6 +177,13 @@ async def get_or_create_telegram_account(
     return account
 
 
+def _clear_telegram_link(account: TelegramAccount) -> None:
+    account.chat_id = None
+    account.username = None
+    account.first_name = None
+    account.linked_at = None
+
+
 async def refresh_telegram_link_token(
     db: AsyncSession,
     user_id: int,
@@ -178,10 +191,7 @@ async def refresh_telegram_link_token(
     account = await get_or_create_telegram_account(db=db, user_id=user_id)
 
     account.link_token = generate_link_token()
-    account.chat_id = None
-    account.username = None
-    account.first_name = None
-    account.linked_at = None
+    _clear_telegram_link(account)
     account.is_active = True
 
     await db.commit()
@@ -202,11 +212,10 @@ async def unlink_telegram_account(
     if not account:
         return None
 
-    account.chat_id = None
-    account.username = None
-    account.first_name = None
-    account.linked_at = None
+    _clear_telegram_link(account)
     account.is_active = False
+    # старая ссылка/QR-код больше не должна привязывать чат
+    account.link_token = generate_link_token()
 
     await db.commit()
     await db.refresh(account)
@@ -214,16 +223,50 @@ async def unlink_telegram_account(
     return account
 
 
+async def _call_telegram_api(
+    method: str,
+    payload: dict[str, Any],
+    *,
+    timeout: float = 15,
+) -> Any | None:
+    """
+    Вызов Bot API. Возвращает поле result или None при ошибке.
+    Ошибки логируются без URL: в нём содержится токен бота.
+    """
+    if not is_telegram_configured():
+        return None
+
+    url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/{method}"
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(url, json=payload)
+    except httpx.HTTPError as exc:
+        logger.warning("Telegram %s request failed: %s", method, type(exc).__name__)
+        return None
+
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+
+    if response.status_code != 200 or not data.get("ok"):
+        logger.warning(
+            "Telegram %s failed: %s %s",
+            method,
+            response.status_code,
+            data.get("description") or response.text[:200],
+        )
+        return None
+
+    return data.get("result")
+
+
 async def send_telegram_message(
     chat_id: int,
     text: str,
     reply_markup: dict[str, Any] | None = None,
 ) -> bool:
-    if not is_telegram_configured():
-        return False
-
-    url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
-
     payload: dict[str, Any] = {
         "chat_id": chat_id,
         "text": text,
@@ -233,25 +276,13 @@ async def send_telegram_message(
     if reply_markup:
         payload["reply_markup"] = reply_markup
 
-    async with httpx.AsyncClient(timeout=15) as client:
-        response = await client.post(url, json=payload)
-
-    if response.status_code != 200:
-        print(f"[telegram] sendMessage failed: {response.status_code} {response.text}")
-        return False
-
-    return True
+    return await _call_telegram_api("sendMessage", payload) is not None
 
 
 async def answer_callback_query(
     callback_query_id: str,
     text: str | None = None,
 ) -> None:
-    if not is_telegram_configured():
-        return
-
-    url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/answerCallbackQuery"
-
     payload: dict[str, Any] = {
         "callback_query_id": callback_query_id,
     }
@@ -259,8 +290,7 @@ async def answer_callback_query(
     if text:
         payload["text"] = text
 
-    async with httpx.AsyncClient(timeout=10) as client:
-        await client.post(url, json=payload)
+    await _call_telegram_api("answerCallbackQuery", payload, timeout=10)
 
 
 async def send_start_success_message(chat_id: int) -> None:
@@ -319,33 +349,29 @@ async def send_unlink_info_message(chat_id: int) -> None:
     )
 
 
-async def get_telegram_updates(offset: int | None = None) -> list[dict[str, Any]]:
-    if not is_telegram_configured():
-        return []
-
-    url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/getUpdates"
-
-    params: dict[str, Any] = {
-        "timeout": 0,
+async def get_telegram_updates(
+    offset: int | None = None,
+    long_poll_timeout: int = TELEGRAM_LONG_POLL_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]] | None:
+    """Список апдейтов; None — если запрос не удался (стоит подождать перед повтором)."""
+    payload: dict[str, Any] = {
+        "timeout": long_poll_timeout,
         "allowed_updates": ["message", "callback_query"],
     }
 
     if offset is not None:
-        params["offset"] = offset
+        payload["offset"] = offset
 
-    async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.get(url, params=params)
+    result = await _call_telegram_api(
+        "getUpdates",
+        payload,
+        timeout=long_poll_timeout + 10,
+    )
 
-    if response.status_code != 200:
-        print(f"[telegram] getUpdates failed: {response.status_code} {response.text}")
-        return []
+    if result is None:
+        return None
 
-    data = response.json()
-
-    if not data.get("ok"):
-        return []
-
-    return data.get("result", [])
+    return list(result)
 
 
 def extract_start_token(message_text: str | None) -> str | None:
@@ -385,11 +411,27 @@ async def process_telegram_start_message(
         await send_start_failed_message(chat_id)
         return False
 
+    # chat_id уникален: если этот чат уже привязан к другому аккаунту,
+    # отвязываем его там — владелец чата сам выбрал новый аккаунт.
+    previous_res = await db.execute(
+        select(TelegramAccount).where(
+            TelegramAccount.chat_id == chat_id,
+            TelegramAccount.id != account.id,
+        )
+    )
+    for previous in previous_res.scalars().all():
+        _clear_telegram_link(previous)
+        previous.is_active = False
+    await db.flush()
+
     account.chat_id = chat_id
     account.username = username
     account.first_name = first_name
     account.linked_at = datetime.utcnow()
     account.is_active = True
+    # Ссылка одноразовая: иначе любой, кто увидел QR-код/ссылку,
+    # смог бы позже перепривязать напоминания к своему чату.
+    account.link_token = generate_link_token()
 
     await db.commit()
 

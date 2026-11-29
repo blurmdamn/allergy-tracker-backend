@@ -14,11 +14,33 @@ from app.schemas.asit import (
     AsitPlanOut,
     AsitPlanUpdate,
 )
+from app.services.dicts import get_codes_by_ids, resolve_allergen_id, resolve_medication_id
 
 router = APIRouter(prefix="/me/asit", tags=["ASIT"])
 
-ALLOWED_REGIMENS = {"conventional", "daily", "accelerated"}
-ALLOWED_EVENT_STATUSES = {"planned", "done", "skipped", "rescheduled"}
+ALLOWED_REGIMENS = ("conventional", "daily", "accelerated")
+ALLOWED_EVENT_STATUSES = ("planned", "done", "skipped", "rescheduled")
+
+
+def _validate_regimen(value: str) -> None:
+    if value not in ALLOWED_REGIMENS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"regimen must be one of: {', '.join(ALLOWED_REGIMENS)}",
+        )
+
+
+def _validate_interval_days(value: int) -> None:
+    if value < 1:
+        raise HTTPException(status_code=400, detail="interval_days must be >= 1")
+
+
+def _validate_event_status(value: str) -> None:
+    if value not in ALLOWED_EVENT_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"status must be one of: {', '.join(ALLOWED_EVENT_STATUSES)}",
+        )
 
 
 async def _get_owned_plan_or_404(
@@ -57,55 +79,28 @@ async def _get_owned_event_or_404(
     return event
 
 
-async def _resolve_allergen_id(code: str | None, db: AsyncSession) -> int | None:
-    if not code:
-        return None
+async def _serialize_plans(plans: list[AsitPlan], db: AsyncSession) -> list[AsitPlanOut]:
+    # два запроса на весь список вместо двух запросов на каждый план
+    allergen_codes = await get_codes_by_ids(Allergen, {p.target_allergen_id for p in plans}, db)
+    medication_codes = await get_codes_by_ids(Medication, {p.medication_id for p in plans}, db)
 
-    res = await db.execute(select(Allergen).where(Allergen.code == code))
-    allergen = res.scalar_one_or_none()
-    if not allergen:
-        raise HTTPException(status_code=400, detail=f"Unknown allergen code: {code}")
-    return allergen.id
-
-
-async def _resolve_medication_id(code: str | None, db: AsyncSession) -> int | None:
-    if not code:
-        return None
-
-    res = await db.execute(select(Medication).where(Medication.code == code))
-    medication = res.scalar_one_or_none()
-    if not medication:
-        raise HTTPException(status_code=400, detail=f"Unknown medication code: {code}")
-    return medication.id
-
-
-async def _get_allergen_code_by_id(allergen_id: int | None, db: AsyncSession) -> str | None:
-    if allergen_id is None:
-        return None
-
-    res = await db.execute(select(Allergen.code).where(Allergen.id == allergen_id))
-    return res.scalar_one_or_none()
-
-
-async def _get_medication_code_by_id(medication_id: int | None, db: AsyncSession) -> str | None:
-    if medication_id is None:
-        return None
-
-    res = await db.execute(select(Medication.code).where(Medication.id == medication_id))
-    return res.scalar_one_or_none()
+    return [
+        AsitPlanOut(
+            id=plan.id,
+            regimen=plan.regimen,
+            target_allergen_code=allergen_codes.get(plan.target_allergen_id),
+            medication_code=medication_codes.get(plan.medication_id),
+            interval_days=plan.interval_days,
+            dose_unit=plan.dose_unit,
+            started_at=plan.started_at,
+            is_active=plan.is_active,
+        )
+        for plan in plans
+    ]
 
 
 async def _serialize_plan(plan: AsitPlan, db: AsyncSession) -> AsitPlanOut:
-    return AsitPlanOut(
-        id=plan.id,
-        regimen=plan.regimen,
-        target_allergen_code=await _get_allergen_code_by_id(plan.target_allergen_id, db),
-        medication_code=await _get_medication_code_by_id(plan.medication_id, db),
-        interval_days=plan.interval_days,
-        dose_unit=plan.dose_unit,
-        started_at=plan.started_at,
-        is_active=plan.is_active,
-    )
+    return (await _serialize_plans([plan], db))[0]
 
 
 @router.get("/plans", response_model=list[AsitPlanOut])
@@ -118,12 +113,7 @@ async def list_my_asit_plans(
         .where(AsitPlan.user_id == user.id)
         .order_by(AsitPlan.is_active.desc(), AsitPlan.created_at.desc(), AsitPlan.id.desc())
     )
-    plans = list(res.scalars().all())
-
-    result: list[AsitPlanOut] = []
-    for plan in plans:
-        result.append(await _serialize_plan(plan, db))
-    return result
+    return await _serialize_plans(list(res.scalars().all()), db)
 
 
 @router.post("/plans", response_model=AsitPlanOut)
@@ -132,23 +122,15 @@ async def create_my_asit_plan(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if payload.regimen not in ALLOWED_REGIMENS:
-        raise HTTPException(
-            status_code=400,
-            detail="regimen must be one of: conventional, daily, accelerated",
-        )
-
-    if payload.interval_days is not None and payload.interval_days < 1:
-        raise HTTPException(status_code=400, detail="interval_days must be >= 1")
-
-    allergen_id = await _resolve_allergen_id(payload.target_allergen_code, db)
-    medication_id = await _resolve_medication_id(payload.medication_code, db)
+    _validate_regimen(payload.regimen)
+    if payload.interval_days is not None:
+        _validate_interval_days(payload.interval_days)
 
     plan = AsitPlan(
         user_id=user.id,
         regimen=payload.regimen,
-        target_allergen_id=allergen_id,
-        medication_id=medication_id,
+        target_allergen_id=await resolve_allergen_id(payload.target_allergen_code, db),
+        medication_id=await resolve_medication_id(payload.medication_code, db),
         interval_days=payload.interval_days,
         dose_unit=payload.dose_unit,
         started_at=payload.started_at,
@@ -181,16 +163,11 @@ async def update_my_asit_plan(
     plan = await _get_owned_plan_or_404(plan_id=plan_id, user_id=user.id, db=db)
 
     if payload.regimen is not None:
-        if payload.regimen not in ALLOWED_REGIMENS:
-            raise HTTPException(
-                status_code=400,
-                detail="regimen must be one of: conventional, daily, accelerated",
-            )
+        _validate_regimen(payload.regimen)
         plan.regimen = payload.regimen
 
     if payload.interval_days is not None:
-        if payload.interval_days < 1:
-            raise HTTPException(status_code=400, detail="interval_days must be >= 1")
+        _validate_interval_days(payload.interval_days)
         plan.interval_days = payload.interval_days
 
     if payload.dose_unit is not None:
@@ -203,10 +180,10 @@ async def update_my_asit_plan(
         plan.is_active = payload.is_active
 
     if payload.target_allergen_code is not None:
-        plan.target_allergen_id = await _resolve_allergen_id(payload.target_allergen_code, db)
+        plan.target_allergen_id = await resolve_allergen_id(payload.target_allergen_code, db)
 
     if payload.medication_code is not None:
-        plan.medication_id = await _resolve_medication_id(payload.medication_code, db)
+        plan.medication_id = await resolve_medication_id(payload.medication_code, db)
 
     await db.commit()
     await db.refresh(plan)
@@ -227,8 +204,7 @@ async def list_my_asit_plan_events(
         .where(AsitEvent.plan_id == plan_id)
         .order_by(AsitEvent.planned_date.asc(), AsitEvent.id.asc())
     )
-    events = res.scalars().all()
-    return [AsitEventOut.model_validate(event) for event in events]
+    return [AsitEventOut.model_validate(event) for event in res.scalars().all()]
 
 
 @router.post("/plans/{plan_id}/events", response_model=AsitEventOut)
@@ -263,6 +239,10 @@ async def update_my_asit_event(
 ):
     event = await _get_owned_event_or_404(event_id=event_id, user_id=user.id, db=db)
 
+    if payload.status is not None:
+        _validate_event_status(payload.status)
+        event.status = payload.status
+
     if payload.planned_date is not None:
         event.planned_date = payload.planned_date
 
@@ -274,14 +254,6 @@ async def update_my_asit_event(
 
     if payload.note is not None:
         event.note = payload.note
-
-    if payload.status is not None:
-        if payload.status not in ALLOWED_EVENT_STATUSES:
-            raise HTTPException(
-                status_code=400,
-                detail="status must be one of: planned, done, skipped, rescheduled",
-            )
-        event.status = payload.status
 
     await db.commit()
     await db.refresh(event)
