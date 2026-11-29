@@ -18,4 +18,5 @@ __pycache__/
 # Секреты и данные, которые не должны быть в Git
 .env
 .env.*
+.pytest_cache/
 !.env.example
