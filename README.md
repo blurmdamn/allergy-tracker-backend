@@ -119,6 +119,56 @@ python scripts/generate_vapid_keys.py >> .env
 блокируется на 15 минут). Счётчики хранятся в памяти процесса — при нескольких
 экземплярах приложения их нужно переносить в Redis.
 
+## Выкладка: Railway (бэкенд + база) и Vercel (сайт)
+
+Бэкенд работает круглосуточно (напоминания уходят раз в минуту), поэтому он на Railway,
+а статический сайт — на бесплатном Vercel. После настройки каждое слияние в `master`
+выкладывается автоматически.
+
+### 1. Railway: база и бэкенд
+1. Зарегистрируйтесь на https://railway.com через GitHub, оформите тариф Hobby.
+2. **New Project → Deploy from GitHub repo →** `allergy-tracker-backend`.
+   Railway найдёт `Dockerfile` и `railway.json` сам.
+3. В проекте: **+ Create → Database → PostgreSQL**.
+4. Откройте сервис бэкенда → **Variables** и добавьте:
+   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (ссылка на базу, Railway подставит адрес сам);
+   - всё остальное из своего `.env`, кроме `DATABASE_URL`: `SECRET_KEY`, `EMAIL_*`, `SMTP_*`,
+     `TELEGRAM_*`, `VAPID_*`, `GOOGLE_CLIENT_ID` (удобно через **Raw Editor** — вставить
+     содержимое `.env` целиком, затем поправить `DATABASE_URL`);
+   - `FRONTEND_BASE_URL` и `BACKEND_CORS_ORIGINS` — пока пропустите, заполните на шаге 3.
+5. **Settings → Networking → Generate Domain** — получится адрес вида
+   `https://allergy-tracker-backend-production.up.railway.app`.
+   Проверка: `<адрес>/api/v1/health` должен ответить `{"status":"ok"}`.
+
+Миграции и справочники применяются сами при каждом запуске.
+Важно: бот Telegram опрашивает обновления сам, поэтому, пока бэкенд запущен на Railway,
+**не запускайте локальный бэкенд с тем же `TELEGRAM_BOT_TOKEN`** (или поставьте у себя
+`TELEGRAM_ENABLED=false`), иначе два сервера будут мешать друг другу.
+
+### 2. Vercel: сайт
+1. Зарегистрируйтесь на https://vercel.com через GitHub.
+2. **Add New → Project →** `allergy-tracker-frontend`. Настройки сборки подхватятся из `vercel.json`.
+3. **Environment Variables:** `VITE_API_BASE_URL` = `https://<адрес бэкенда>/api/v1`.
+4. **Deploy** — получится адрес вида `https://allergy-tracker-frontend.vercel.app`.
+
+### 3. Связать бэкенд и сайт
+В Railway → Variables бэкенда:
+- `FRONTEND_BASE_URL` = `https://allergy-tracker-frontend.vercel.app` (ссылки в письмах и в боте);
+- `BACKEND_CORS_ORIGINS` = `https://allergy-tracker-frontend.vercel.app` (можно несколько через запятую).
+
+Railway перезапустит бэкенд сам. Откройте сайт, зарегистрируйтесь — готово.
+
+### 4. Telegram и Google
+- Telegram-вход: @BotFather → `/setdomain` → выбрать бота → `allergy-tracker-frontend.vercel.app`.
+- Google-вход: в Google Cloud Console в OAuth Client ID добавьте адрес сайта в
+  «Authorized JavaScript origins», а Client ID — в `GOOGLE_CLIENT_ID` на Railway.
+
+### Перенос старых данных (необязательно)
+```bash
+pg_dump --data-only --exclude-table=alembic_version "postgresql://user:pass@localhost/tracker" > data.sql
+psql "<DATABASE_PUBLIC_URL из Railway>" -f data.sql
+```
+
 ## Тесты
 
 Unit-тесты работают без БД. Для интеграционных нужна отдельная PostgreSQL-база

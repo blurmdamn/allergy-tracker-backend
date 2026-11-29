@@ -43,6 +43,7 @@ from app.services.social_auth import (
     SocialAuthError,
     is_google_login_configured,
     is_telegram_login_configured,
+    telegram_bot_id,
     verify_google_credential,
     verify_telegram_login,
 )
@@ -269,6 +270,7 @@ async def auth_providers():
         telegram_bot_username=(
             settings.TELEGRAM_BOT_USERNAME.removeprefix("@") if is_telegram_login_configured() else None
         ),
+        telegram_bot_id=telegram_bot_id() if is_telegram_login_configured() else None,
     )
 
 

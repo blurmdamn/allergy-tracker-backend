@@ -51,6 +51,7 @@ async def test_providers(client, telegram_login, monkeypatch):
     assert (await client.get("/auth/providers")).json() == {
         "google_client_id": GOOGLE_CLIENT_ID,
         "telegram_bot_username": "allergy_test_bot",
+        "telegram_bot_id": 123456,
     }
 
 

@@ -51,6 +51,12 @@ def is_telegram_login_configured() -> bool:
     return bool(settings.TELEGRAM_BOT_TOKEN and settings.TELEGRAM_BOT_USERNAME)
 
 
+def telegram_bot_id() -> int | None:
+    """Id бота — часть токена до ":"; публичный (это id пользователя-бота)."""
+    raw = (settings.TELEGRAM_BOT_TOKEN or "").split(":", 1)[0]
+    return int(raw) if raw.isdigit() else None
+
+
 def is_google_login_configured() -> bool:
     return bool(settings.GOOGLE_CLIENT_ID)
 
