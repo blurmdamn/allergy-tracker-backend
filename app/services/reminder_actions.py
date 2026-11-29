@@ -19,7 +19,6 @@ from app.models.users import User
 from app.services.bot_texts import t
 from app.services.telegram_service import (
     CALLBACK_MEDICATION_TAKEN,
-    CALLBACK_SNOOZE,
     answer_callback_query,
     edit_message_reply_markup,
     parse_reminder_callback,

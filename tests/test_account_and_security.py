@@ -5,7 +5,6 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import func, select
 
 from app.db.session import AsyncSessionLocal
-from app.models.checkins import DailyCheckin
 from app.models.meds import MedicationIntakeLog, PatientMedication
 from app.models.reminders import Reminder
 from app.models.users import User
