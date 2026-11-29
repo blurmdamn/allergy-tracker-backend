@@ -13,6 +13,10 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+# httpx пишет в INFO каждый запрос вместе с URL, а в URL Telegram Bot API
+# есть токен бота — такие строки не должны попадать в логи
+for noisy in ("httpx", "httpcore"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
 
 logger = logging.getLogger(__name__)
 

@@ -86,3 +86,11 @@ def test_local_now_and_conversion():
     aware = datetime.fromisoformat("2026-03-01T09:00:00+03:00")
     assert to_local_naive(aware, "Asia/Almaty") == datetime(2026, 3, 1, 11, 0)
     assert to_local_naive(datetime(2026, 3, 1, 9, 0), "Asia/Almaty") == datetime(2026, 3, 1, 9, 0)
+
+
+def test_httpx_request_logs_are_hidden():
+    import logging
+
+    import main  # noqa: F401  — настраивает логирование
+
+    assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
