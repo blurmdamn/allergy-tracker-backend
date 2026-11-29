@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
 
+    # ограничение частоты запросов к /auth (вход, регистрация, сброс пароля)
+    RATE_LIMIT_ENABLED: bool = True
+
 # email
     EMAIL_PROVIDER: str = "console"  # console | sendgrid | smtp (на будущее)
     SENDGRID_API_KEY: str | None = None

@@ -22,6 +22,8 @@ os.environ.setdefault("DATABASE_URL", TEST_DATABASE_URL or "postgresql+asyncpg:/
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-pytest-only-0123456789")
 os.environ["TELEGRAM_ENABLED"] = "false"
 os.environ["EMAIL_PROVIDER"] = "console"
+# лимиты включаются точечно в тестах на них (фикстура rate_limits)
+os.environ["RATE_LIMIT_ENABLED"] = "false"
 
 
 @pytest.fixture(scope="session")
@@ -65,3 +67,15 @@ def register_and_login(client):
         return await _register_and_login(client, email, password)
 
     return _inner
+
+
+@pytest.fixture
+def rate_limits(monkeypatch):
+    """Включает ограничение частоты запросов на время теста."""
+    from app.core import rate_limit
+    from app.core.config import settings
+
+    rate_limit.reset_all()
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+    yield rate_limit
+    rate_limit.reset_all()

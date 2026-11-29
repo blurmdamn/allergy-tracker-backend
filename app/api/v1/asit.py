@@ -15,6 +15,7 @@ from app.schemas.asit import (
     AsitPlanUpdate,
 )
 from app.services.dicts import get_codes_by_ids, resolve_allergen_id, resolve_medication_id
+from app.services.user_data import delete_asit_plans
 
 router = APIRouter(prefix="/me/asit", tags=["ASIT"])
 
@@ -259,3 +260,32 @@ async def update_my_asit_event(
     await db.refresh(event)
 
     return AsitEventOut.model_validate(event)
+
+
+@router.delete("/plans/{plan_id}")
+async def delete_my_asit_plan(
+    plan_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Удаляет план вместе со всеми его событиями."""
+    await _get_owned_plan_or_404(plan_id=plan_id, user_id=user.id, db=db)
+
+    await delete_asit_plans(db, [plan_id])
+    await db.commit()
+
+    return {"message": "ASIT plan deleted"}
+
+
+@router.delete("/events/{event_id}")
+async def delete_my_asit_event(
+    event_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    event = await _get_owned_event_or_404(event_id=event_id, user_id=user.id, db=db)
+
+    await db.delete(event)
+    await db.commit()
+
+    return {"message": "ASIT event deleted"}

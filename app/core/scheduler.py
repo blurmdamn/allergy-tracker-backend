@@ -10,10 +10,12 @@ from app.db.session import AsyncSessionLocal
 from app.services.reminder_actions import is_reminder_callback, process_reminder_callback
 from app.services.reminder_sender import send_due_reminders
 from app.services.telegram_service import (
+    extract_command,
     extract_start_token,
     get_telegram_updates,
     is_telegram_configured,
     process_callback_query,
+    process_command,
     process_telegram_start_message,
 )
 
@@ -54,32 +56,43 @@ class BackgroundTasksManager:
     async def _handle_update(self, update: dict[str, Any]) -> None:
         callback_query = update.get("callback_query")
         if callback_query:
-            if is_reminder_callback(callback_query.get("data")):
-                async with AsyncSessionLocal() as db:
+            async with AsyncSessionLocal() as db:
+                if is_reminder_callback(callback_query.get("data")):
                     await process_reminder_callback(db, callback_query)
-            else:
-                await process_callback_query(callback_query)
+                else:
+                    await process_callback_query(db, callback_query)
             return
 
         message = update.get("message") or {}
-        token = extract_start_token(message.get("text"))
-        if not token:
-            return
-
         chat_id = (message.get("chat") or {}).get("id")
         if not chat_id:
             return
 
+        text = message.get("text")
         from_user = message.get("from") or {}
+        telegram_language = from_user.get("language_code")
 
         async with AsyncSessionLocal() as db:
-            await process_telegram_start_message(
-                db,
-                chat_id=int(chat_id),
-                token=token,
-                username=from_user.get("username"),
-                first_name=from_user.get("first_name"),
-            )
+            token = extract_start_token(text)
+            if token:
+                await process_telegram_start_message(
+                    db,
+                    chat_id=int(chat_id),
+                    token=token,
+                    username=from_user.get("username"),
+                    first_name=from_user.get("first_name"),
+                    language_code=telegram_language,
+                )
+                return
+
+            command = extract_command(text)
+            if command:
+                await process_command(
+                    db,
+                    chat_id=int(chat_id),
+                    command=command,
+                    telegram_language=telegram_language,
+                )
 
     async def _telegram_polling_loop(self) -> None:
         while True:

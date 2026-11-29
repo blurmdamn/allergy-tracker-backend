@@ -1,14 +1,14 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import rate_limit
 from app.core.config import settings
 from app.core.deps import get_current_user, get_db
 from app.core.emails import send_email
-from app.core.timezones import DEFAULT_TIMEZONE
 from app.core.security import (
     PASSWORD_RESET_TOKEN_TYPE,
     REFRESH_TOKEN_TYPE,
@@ -22,8 +22,10 @@ from app.core.security import (
     verify_password,
     verify_password_dummy,
 )
+from app.core.timezones import DEFAULT_TIMEZONE
 from app.models.users import User
 from app.schemas.users import (
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     RefreshRequest,
     ResetPasswordRequest,
@@ -54,7 +56,11 @@ async def _get_user_by_email(db: AsyncSession, email: str) -> User | None:
 def _issue_tokens(user: User) -> TokenPair:
     return TokenPair(
         access_token=create_access_token(user_id=user.id, role=user.role),
-        refresh_token=create_refresh_token(user_id=user.id, role=user.role),
+        refresh_token=create_refresh_token(
+            user_id=user.id,
+            role=user.role,
+            password_hash=user.password_hash,
+        ),
     )
 
 
@@ -63,7 +69,9 @@ def _user_out(user: User) -> UserOut:
 
 
 @router.post("/register", response_model=UserOut)
-async def register(payload: UserRegister, db: AsyncSession = Depends(get_db)):
+async def register(payload: UserRegister, request: Request, db: AsyncSession = Depends(get_db)):
+    rate_limit.register_by_ip.hit(rate_limit.client_ip(request))
+
     if payload.role != "patient":
         raise HTTPException(status_code=400, detail="Only role 'patient' is allowed")
 
@@ -91,30 +99,44 @@ async def register(payload: UserRegister, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/login", response_model=TokenPair)
-async def login(payload: UserLogin, db: AsyncSession = Depends(get_db)):
+async def login(payload: UserLogin, request: Request, db: AsyncSession = Depends(get_db)):
+    email_key = _normalize_email(payload.email)
+
+    rate_limit.login_by_ip.hit(rate_limit.client_ip(request))
+    # после 5 неудачных попыток вход в этот аккаунт блокируется на 15 минут
+    rate_limit.failed_login_by_email.check(email_key)
+
     user = await _get_user_by_email(db, payload.email)
 
     if not user:
         verify_password_dummy(payload.password)
+        rate_limit.failed_login_by_email.record(email_key)
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     if not verify_password(payload.password, user.password_hash) or not user.is_active:
+        rate_limit.failed_login_by_email.record(email_key)
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
+    rate_limit.failed_login_by_email.reset(email_key)
     return _issue_tokens(user)
 
 
 @router.post("/refresh", response_model=TokenPair)
-async def refresh(payload: RefreshRequest, db: AsyncSession = Depends(get_db)):
+async def refresh(payload: RefreshRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    rate_limit.refresh_by_ip.hit(rate_limit.client_ip(request))
     invalid = HTTPException(status_code=401, detail="Invalid refresh token")
 
     try:
-        user_id, _ = decode_token(payload.refresh_token, REFRESH_TOKEN_TYPE)
+        user_id, data = decode_token(payload.refresh_token, REFRESH_TOKEN_TYPE)
     except InvalidTokenError:
         raise invalid
 
     user = await db.get(User, user_id)
     if not user or not user.is_active:
+        raise invalid
+
+    # пароль сменили после выдачи токена — нужно войти заново
+    if data.get("pwd") != password_fingerprint(user.password_hash):
         raise invalid
 
     return _issue_tokens(user)
@@ -125,9 +147,41 @@ async def me(user: User = Depends(get_current_user)):
     return _user_out(user)
 
 
+@router.post("/change-password", response_model=TokenPair)
+async def change_password(
+    payload: ChangePasswordRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Меняет пароль и возвращает новую пару токенов.
+    Refresh-токены, выданные до смены пароля (другие устройства), перестают работать.
+    """
+    rate_limit.password_check_by_user.check(str(user.id))
+
+    if not verify_password(payload.current_password, user.password_hash):
+        rate_limit.password_check_by_user.record(str(user.id))
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+
+    if payload.new_password == payload.current_password:
+        raise HTTPException(status_code=400, detail="New password must differ from the current one")
+
+    user.password_hash = hash_password(payload.new_password)
+    await db.commit()
+
+    return _issue_tokens(user)
+
+
 @router.post("/forgot-password")
-async def forgot_password(payload: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     generic_resp = {"message": "If the email exists, a reset link was sent"}
+
+    rate_limit.forgot_password_by_ip.hit(rate_limit.client_ip(request))
+    rate_limit.forgot_password_by_email.hit(_normalize_email(payload.email))
 
     user = await _get_user_by_email(db, payload.email)
     if not user or not user.is_active:
@@ -156,7 +210,12 @@ async def forgot_password(payload: ForgotPasswordRequest, db: AsyncSession = Dep
 
 
 @router.post("/reset-password")
-async def reset_password(payload: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+async def reset_password(
+    payload: ResetPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    rate_limit.reset_password_by_ip.hit(rate_limit.client_ip(request))
     invalid = HTTPException(status_code=400, detail="Invalid or expired token")
 
     try:
@@ -174,5 +233,7 @@ async def reset_password(payload: ResetPasswordRequest, db: AsyncSession = Depen
 
     user.password_hash = hash_password(payload.new_password)
     await db.commit()
+
+    rate_limit.failed_login_by_email.reset(_normalize_email(user.email))
 
     return {"message": "Password successfully updated"}

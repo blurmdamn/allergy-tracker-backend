@@ -15,6 +15,7 @@ from app.models.meds import PatientMedication
 from app.models.reminders import Reminder
 from app.models.telegram import TelegramAccount
 from app.models.users import User
+from app.services.bot_texts import DEFAULT_LANGUAGE, TEXTS, t
 from app.services.telegram_service import reminder_keyboard, send_telegram_message
 
 logger = logging.getLogger(__name__)
@@ -22,14 +23,6 @@ logger = logging.getLogger(__name__)
 # Самый "ранний" часовой пояс — UTC+14: верхняя граница для выборки из БД,
 # точная проверка по зоне пользователя делается уже в Python.
 MAX_UTC_OFFSET = timedelta(hours=14)
-
-REMINDER_TYPE_LABELS = {
-    "daily_checkin": "Дневник симптомов",
-    "medication": "Приём лекарства",
-    "asit_visit": "АСИТ",
-    "questionnaire": "Контрольный опрос",
-    "custom": "Напоминание",
-}
 
 REMINDER_TYPE_ICONS = {
     "daily_checkin": "📝",
@@ -49,10 +42,13 @@ class DueReminder:
     medication_name: str | None
     by_schedule: bool
     by_snooze: bool
+    language: str = "ru"
+    notifications_enabled: bool = True
 
 
-def get_reminder_type_label(reminder_type: str) -> str:
-    return REMINDER_TYPE_LABELS.get(reminder_type, "Напоминание")
+def get_reminder_type_label(reminder_type: str, lang: str | None = None) -> str:
+    key = f"type_{reminder_type}"
+    return t(lang, key if key in TEXTS[DEFAULT_LANGUAGE] else "type_custom")
 
 
 def get_reminder_icon(reminder_type: str) -> str:
@@ -63,20 +59,22 @@ def build_reminder_message(
     reminder: Reminder,
     medication_name: str | None = None,
     dose_text: str | None = None,
+    lang: str | None = None,
 ) -> str:
-    title = get_reminder_type_label(reminder.type)
+    title = get_reminder_type_label(reminder.type, lang)
     icon = get_reminder_icon(reminder.type)
-    message = reminder.message or "Пора выполнить запланированное действие."
+    message = reminder.message or t(lang, "reminder_default_message")
 
     lines = [f"{icon} Allergy Tracker", "", title, message]
 
     if reminder.type == "medication" and medication_name:
-        medication_line = f"Препарат: {medication_name}"
+        medication_line = t(lang, "reminder_drug", name=medication_name)
         if dose_text:
             medication_line += f", {dose_text}"
         lines.append(medication_line)
 
-    lines += ["", f"Запланировано: {reminder.scheduled_at.strftime('%d.%m.%Y %H:%M')}"]
+    when = reminder.scheduled_at.strftime("%d.%m.%Y %H:%M")
+    lines += ["", t(lang, "reminder_scheduled", when=when)]
     return "\n".join(lines)
 
 
@@ -163,7 +161,15 @@ async def _load_due_reminders(db: AsyncSession, now_utc: datetime) -> list[DueRe
     upper_bound = now_utc.astimezone(timezone.utc).replace(tzinfo=None) + MAX_UTC_OFFSET
 
     res = await db.execute(
-        select(Reminder, User.timezone, TelegramAccount.chat_id, PatientMedication, Medication.name)
+        select(
+            Reminder,
+            User.timezone,
+            User.language,
+            User.notifications_enabled,
+            TelegramAccount.chat_id,
+            PatientMedication,
+            Medication.name,
+        )
         .join(User, User.id == Reminder.user_id)
         .outerjoin(
             TelegramAccount,
@@ -194,7 +200,7 @@ async def _load_due_reminders(db: AsyncSession, now_utc: datetime) -> list[DueRe
     )
 
     due: list[DueReminder] = []
-    for reminder, tz_name, chat_id, course, medication_name in res.tuples().all():
+    for reminder, tz_name, language, notifications_enabled, chat_id, course, medication_name in res.tuples().all():
         now = local_now(tz_name, now_utc)
         by_snooze = reminder.snoozed_until is not None and reminder.snoozed_until <= now
         by_schedule = _is_pending_by_schedule(reminder, now)
@@ -209,6 +215,8 @@ async def _load_due_reminders(db: AsyncSession, now_utc: datetime) -> list[DueRe
                     medication_name=medication_name,
                     by_schedule=by_schedule,
                     by_snooze=by_snooze,
+                    language=language,
+                    notifications_enabled=notifications_enabled,
                 )
             )
 
@@ -237,6 +245,9 @@ async def _load_filled_checkins(db: AsyncSession, due: list[DueReminder]) -> set
 def _skip_reason(item: DueReminder, filled_checkins: set[tuple[int, date]]) -> str | None:
     reminder = item.reminder
     today = item.local_now.date()
+
+    if not item.notifications_enabled:
+        return "paused"
 
     if not is_reminder_active_for_month(reminder, item.local_now):
         return "off_season"
@@ -268,8 +279,8 @@ async def send_due_reminders(db: AsyncSession, now: datetime | None = None) -> i
         reminder = item.reminder
         reason = _skip_reason(item, filled_checkins)
 
-        if reason == "off_season" and reminder.repeat_type == "none":
-            # одноразовое ждёт своего сезона
+        if reason in ("off_season", "paused") and reminder.repeat_type == "none":
+            # одноразовое ждёт своего сезона / снятия паузы
             continue
 
         if reason is not None:
@@ -289,8 +300,9 @@ async def send_due_reminders(db: AsyncSession, now: datetime | None = None) -> i
                     reminder,
                     medication_name=item.medication_name,
                     dose_text=item.course.dose_text if item.course else None,
+                    lang=item.language,
                 ),
-                reply_markup=reminder_keyboard(reminder.type, reminder_id=reminder.id),
+                reply_markup=reminder_keyboard(reminder.type, reminder_id=reminder.id, lang=item.language),
             )
         except Exception:
             logger.exception("Failed to send reminder id=%s", reminder.id)

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_db
+from app.core.timezones import local_today
 from app.models.allergy import (
     PatientAllergy,
     PatientAllergyMonth,
@@ -25,6 +26,7 @@ from app.schemas.reports import (
     ReportAsitEventOut,
     ReportAsitPlanOut,
     ReportCheckinDayOut,
+    ReportMedicationAdherenceOut,
     ReportMedicationCourseOut,
     ReportMedicationLogOut,
     ReportProfileOut,
@@ -33,6 +35,50 @@ from app.schemas.reports import (
 )
 
 router = APIRouter(prefix="/me/report", tags=["Reports"])
+
+
+def _course_days_in_period(course: PatientMedication, date_from: date, last_day: date) -> int | None:
+    """Сколько дней курса попадает в [date_from, last_day]; None — если конец курса неизвестен."""
+    if not course.is_active and course.ended_at is None:
+        return None
+
+    start = max(date_from, course.started_at or date_from)
+    end = min(last_day, course.ended_at or last_day)
+    return max((end - start).days + 1, 0)
+
+
+def _build_adherence(
+    course_rows: list,
+    logs: list[ReportMedicationLogOut],
+    date_from: date,
+    last_day: date,
+) -> list[ReportMedicationAdherenceOut]:
+    logged_by_course = Counter(log.patient_medication_id for log in logs)
+    result: list[ReportMedicationAdherenceOut] = []
+
+    for course, med in course_rows:
+        days = _course_days_in_period(course, date_from, last_day)
+        logged = logged_by_course[course.id]
+
+        # курс целиком вне периода и без отметок — не показываем
+        if not logged and (days is None or days == 0):
+            continue
+
+        expected = days * course.times_per_day if days is not None and course.times_per_day else None
+        percent = _round2(min(logged / expected * 100, 100.0)) if expected else None
+
+        result.append(
+            ReportMedicationAdherenceOut(
+                patient_medication_id=course.id,
+                medication_name=med.name,
+                days_on_course=days or 0,
+                expected_intakes=expected,
+                logged_intakes=logged,
+                adherence_percent=percent,
+            )
+        )
+
+    return result
 
 
 def _round2(value: float | None) -> float:
@@ -187,6 +233,12 @@ async def get_my_report_summary(
             for log in logs
         ]
 
+    # не считаем ожидаемые приёмы и пропуски дневника за будущие дни
+    last_elapsed_day = min(date_to, local_today(user.timezone))
+    medication_adherence = _build_adherence(
+        med_courses_rows, medication_logs, date_from, last_elapsed_day
+    )
+
     # -------------------------
     # ASIT plans
     # -------------------------
@@ -322,6 +374,10 @@ async def get_my_report_summary(
     asit_events_skipped = asit_status_counts["skipped"]
     asit_events_rescheduled = asit_status_counts["rescheduled"]
 
+    elapsed_days = (last_elapsed_day - date_from).days + 1
+    filled_elapsed = sum(1 for row in checkin_rows if row.checkin_date <= last_elapsed_day)
+    checkin_fill_percent = _round2(filled_elapsed / elapsed_days * 100) if elapsed_days > 0 else 0.0
+
     stats = ReportStatsOut(
         days_in_period=days_in_period,
         filled_checkins_count=filled_checkins_count,
@@ -332,6 +388,7 @@ async def get_my_report_summary(
         max_symptom_total_score=max_symptom_total,
         max_day_total_score=max_day_total,
         severe_days_count=severe_days_count,
+        checkin_fill_percent=checkin_fill_percent,
         active_medication_courses_count=len(active_medications),
         asit_events_total=asit_events_total,
         asit_events_done=asit_events_done,
@@ -346,6 +403,7 @@ async def get_my_report_summary(
         allergy=allergy_out,
         active_medications=active_medications,
         medication_logs=medication_logs,
+        medication_adherence=medication_adherence,
         asit_plans=asit_plans,
         asit_events=asit_events,
         checkins=checkins,

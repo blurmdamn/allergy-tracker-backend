@@ -10,12 +10,16 @@ from app.models.meds import MedicationIntakeLog, PatientMedication
 from app.models.users import User
 from app.schemas.meds import (
     MedicationIntakeLogCreate,
+    MedicationRemindersCreate,
     MedicationIntakeLogOut,
     PatientMedicationCreate,
     PatientMedicationOut,
     PatientMedicationUpdate,
 )
+from app.schemas.reminders import ReminderOut
+from app.services.auto_reminders import create_medication_reminders, suggest_reminder_times
 from app.services.dicts import get_codes_by_ids, resolve_medication_id
+from app.services.user_data import delete_medication_courses
 
 router = APIRouter(prefix="/me/medications", tags=["Medications"])
 
@@ -77,6 +81,13 @@ def _to_out(item: PatientMedication, medication_code: str | None) -> PatientMedi
     )
 
 
+async def _get_medication_name(medication_id: int | None, db: AsyncSession) -> str | None:
+    if medication_id is None:
+        return None
+    res = await db.execute(select(Medication.name).where(Medication.id == medication_id))
+    return res.scalar_one_or_none()
+
+
 async def _serialize_patient_medication(
     item: PatientMedication,
     db: AsyncSession,
@@ -128,6 +139,17 @@ async def create_my_medication(
     _validate_period(item)
 
     db.add(item)
+    await db.flush()
+
+    if payload.reminder_times:
+        await create_medication_reminders(
+            db,
+            user=user,
+            course=item,
+            medication_name=await _get_medication_name(item.medication_id, db),
+            times=payload.reminder_times,
+        )
+
     await db.commit()
     await db.refresh(item)
 
@@ -175,6 +197,51 @@ async def update_my_medication(
     await db.refresh(item)
 
     return await _serialize_patient_medication(item, db)
+
+
+@router.delete("/{med_id}")
+async def delete_my_medication(
+    med_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Удаляет курс вместе с журналом приёмов и напоминаниями."""
+    await _get_owned_patient_medication_or_404(med_id=med_id, user_id=user.id, db=db)
+
+    await delete_medication_courses(db, [med_id])
+    await db.commit()
+
+    return {"message": "Medication course deleted"}
+
+
+@router.post("/{med_id}/reminders", response_model=list[ReminderOut])
+async def create_my_medication_reminders(
+    med_id: int,
+    payload: MedicationRemindersCreate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Создаёт ежедневные напоминания о приёме для курса.
+    Без times время подбирается по схеме приёма (например, 2 раза в день -> 09:00 и 21:00).
+    Время, на которое напоминание уже есть, пропускается.
+    """
+    item = await _get_owned_patient_medication_or_404(med_id=med_id, user_id=user.id, db=db)
+
+    times = payload.times or suggest_reminder_times(item.times_per_day, item.interval_hours)
+    created = await create_medication_reminders(
+        db,
+        user=user,
+        course=item,
+        medication_name=await _get_medication_name(item.medication_id, db),
+        times=times,
+    )
+
+    await db.commit()
+    for reminder in created:
+        await db.refresh(reminder)
+
+    return [ReminderOut.model_validate(reminder) for reminder in created]
 
 
 @router.get("/{med_id}/logs", response_model=list[MedicationIntakeLogOut])

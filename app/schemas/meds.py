@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -15,6 +15,19 @@ class PatientMedicationCreate(BaseModel):
     times_per_day: int | None = Field(default=None, ge=0)
     interval_hours: int | None = Field(default=None, ge=0)
     treatment_effect: TreatmentEffect | None = None
+    reminder_times: list[time] | None = Field(
+        default=None,
+        max_length=12,
+        description="Сразу создать ежедневные напоминания на это время (местное время пользователя)",
+    )
+
+
+class MedicationRemindersCreate(BaseModel):
+    times: list[time] | None = Field(
+        default=None,
+        max_length=12,
+        description="Время напоминаний; если не указано — подбирается по times_per_day / interval_hours",
+    )
 
 
 class PatientMedicationUpdate(BaseModel):
