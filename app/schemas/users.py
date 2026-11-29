@@ -73,6 +73,8 @@ class GoogleLoginRequest(SocialSignupExtras):
 class AuthProvidersOut(BaseModel):
     google_client_id: str | None = None
     telegram_bot_username: str | None = None
+    # числовой id бота (первая часть токена до ":") — публичный, нужен для окна входа Telegram
+    telegram_bot_id: int | None = None
 
 
 class RefreshRequest(BaseModel):
