@@ -173,6 +173,17 @@ async def export_my_data(
     )
 
 
+@router.post("/onboarding/complete")
+async def complete_onboarding(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if user.onboarding_completed_at is None:
+        user.onboarding_completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        await db.commit()
+    return {"message": "Onboarding completed"}
+
+
 @router.post("/delete")
 async def delete_my_account(
     payload: PasswordConfirmRequest,
@@ -180,11 +191,15 @@ async def delete_my_account(
     db: AsyncSession = Depends(get_db),
 ):
     """Безвозвратно удаляет аккаунт и все данные. Нужно подтвердить паролем."""
-    rate_limit.password_check_by_user.check(str(user.id))
+    if user.password_hash:
+        rate_limit.password_check_by_user.check(str(user.id))
 
-    if not verify_password(payload.password, user.password_hash):
-        rate_limit.password_check_by_user.record(str(user.id))
-        raise HTTPException(status_code=400, detail="Password is incorrect")
+        if not payload.password or not verify_password(payload.password, user.password_hash):
+            rate_limit.password_check_by_user.record(str(user.id))
+            raise HTTPException(status_code=400, detail="Password is incorrect")
+    elif not payload.confirm:
+        # аккаунт без пароля (Telegram/Google) — нужно явное подтверждение
+        raise HTTPException(status_code=400, detail="Confirmation is required")
 
     user_id = user.id
     db.expunge(user)

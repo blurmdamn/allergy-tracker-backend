@@ -54,6 +54,33 @@ uvicorn main:app --reload
 - Кнопка «⏰ Через 1 час» откладывает любое напоминание, не сбивая его расписание.
 - `repeat_type`: `none | daily | weekly | monthly`, `active_months` — сезон (номера месяцев).
 
+## Вход и регистрация
+
+- Email + пароль: `POST /auth/register` сразу возвращает токены.
+- **Telegram** (`POST /auth/telegram`, данные Telegram Login Widget): новый аккаунт создаётся
+  с уже привязанным ботом. Нужны `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` и домен сайта,
+  указанный боту в @BotFather командой `/setdomain`.
+- **Google** (`POST /auth/google`, ID token из Google Identity Services): нужен `GOOGLE_CLIENT_ID`
+  (Google Cloud Console → APIs & Services → Credentials → OAuth client ID, тип «Web application»,
+  в «Authorized JavaScript origins» — адрес фронтенда). Аккаунт с тем же подтверждённым email
+  связывается с Google.
+- `GET /auth/providers` — какие кнопки входа показывать.
+- `POST /me/onboarding/complete` — отметка о пройденном онбординге (`onboarding_completed` в `/auth/me`).
+
+## Push-уведомления (PWA)
+
+Для пользователей без Telegram. Ключи генерируются один раз:
+
+```bash
+python scripts/generate_vapid_keys.py >> .env
+```
+
+Фронтенд берёт публичный ключ из `GET /push/config`, подписывает устройство через
+`POST /me/push-subscriptions`. Напоминания уходят во все каналы пользователя (Telegram и
+все устройства). Кнопки «Принял(а)» и «Через 1 час» в уведомлении вызывают
+`POST /push/action` с подписанным токеном из уведомления. Push работает только на HTTPS
+(и на `localhost`); на iPhone — после «На экран Домой» (iOS 16.4+).
+
 ## Аккаунт и настройки
 
 - `POST /auth/change-password` — смена пароля; возвращает новые токены, старые refresh-токены

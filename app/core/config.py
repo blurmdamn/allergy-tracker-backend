@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     VAPID_PRIVATE_KEY: str | None = None
     VAPID_SUBJECT: str = "mailto:admin@example.com"
 
+# вход через Google: OAuth Client ID (Web) из Google Cloud Console
+    GOOGLE_CLIENT_ID: str | None = None
+
 # telegram
     TELEGRAM_BOT_TOKEN: str | None = None
     TELEGRAM_BOT_USERNAME: str | None = None
