@@ -24,6 +24,9 @@ bcrypt>=4.0,<4.1
 # Telegram
 httpx==0.28.1
 
+# Корневые сертификаты для TLS (почта по SMTP)
+certifi>=2024.2.2
+
 # Push-уведомления (PWA)
 pywebpush>=2.0,<3
 
