@@ -11,7 +11,7 @@ class PatientMedicationCreate(BaseModel):
     medication_code: str
     started_at: date | None = None
     ended_at: date | None = None
-    dose_text: str | None = None
+    dose_text: str | None = Field(default=None, max_length=64)
     times_per_day: int | None = Field(default=None, ge=0)
     interval_hours: int | None = Field(default=None, ge=0)
     treatment_effect: TreatmentEffect | None = None
@@ -21,7 +21,7 @@ class PatientMedicationUpdate(BaseModel):
     medication_code: str | None = None
     started_at: date | None = None
     ended_at: date | None = None
-    dose_text: str | None = None
+    dose_text: str | None = Field(default=None, max_length=64)
     times_per_day: int | None = Field(default=None, ge=0)
     interval_hours: int | None = Field(default=None, ge=0)
     treatment_effect: TreatmentEffect | None = None
@@ -36,7 +36,7 @@ class PatientMedicationOut(BaseModel):
     is_active: bool
     started_at: date | None = None
     ended_at: date | None = None
-    dose_text: str | None = None
+    dose_text: str | None = Field(default=None, max_length=64)
     times_per_day: int | None = None
     interval_hours: int | None = None
     treatment_effect: str | None = None
@@ -46,7 +46,7 @@ class MedicationIntakeLogCreate(BaseModel):
     intake_date: datetime | None = None
     dose_taken: int | None = Field(default=None, ge=0)
     effect: TreatmentEffect | None = None
-    note: str | None = None
+    note: str | None = Field(default=None, max_length=512)
 
 
 class MedicationIntakeLogOut(BaseModel):

@@ -1,12 +1,28 @@
+import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from jose import jwt
+from jose import JWTError, jwt
 from passlib.context import CryptContext
 
 from app.core.config import settings
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+ACCESS_TOKEN_TYPE = "access"
+REFRESH_TOKEN_TYPE = "refresh"
+PASSWORD_RESET_TOKEN_TYPE = "password_reset"
+
+PASSWORD_RESET_TOKEN_EXPIRE_MINUTES = 30
+
+# Хеш-заглушка для сравнения, когда пользователь не найден:
+# время ответа /login не должно выдавать, существует ли email.
+_DUMMY_PASSWORD_HASH = pwd_context.hash("dummy-password-for-timing")
+
+
+class InvalidTokenError(Exception):
+    pass
 
 
 def hash_password(password: str) -> str:
@@ -17,11 +33,33 @@ def verify_password(password: str, password_hash: str) -> bool:
     return pwd_context.verify(password, password_hash)
 
 
-def _create_token(subject: str, token_type: str, expires_delta: timedelta, extra: dict[str, Any] | None = None) -> str:
+def verify_password_dummy(password: str) -> None:
+    pwd_context.verify(password, _DUMMY_PASSWORD_HASH)
+
+
+def password_fingerprint(password_hash: str) -> str:
+    """
+    Короткий отпечаток текущего хеша пароля.
+    Кладётся в reset-токен: после смены пароля отпечаток меняется,
+    и ранее выданные ссылки сброса перестают работать (токен одноразовый).
+    """
+    return hmac.new(
+        settings.SECRET_KEY.encode(),
+        password_hash.encode(),
+        hashlib.sha256,
+    ).hexdigest()[:16]
+
+
+def _create_token(
+    subject: str,
+    token_type: str,
+    expires_delta: timedelta,
+    extra: dict[str, Any] | None = None,
+) -> str:
     now = datetime.now(timezone.utc)
     payload: dict[str, Any] = {
         "sub": subject,
-        "type": token_type,              # "access" | "refresh"
+        "type": token_type,
         "iat": int(now.timestamp()),
         "exp": int((now + expires_delta).timestamp()),
     }
@@ -31,10 +69,31 @@ def _create_token(subject: str, token_type: str, expires_delta: timedelta, extra
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
+def decode_token(token: str, expected_type: str) -> tuple[int, dict[str, Any]]:
+    """
+    Проверяет подпись, срок действия и тип токена.
+    Возвращает (user_id, payload) или бросает InvalidTokenError.
+    """
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+    except JWTError as exc:
+        raise InvalidTokenError from exc
+
+    if payload.get("type") != expected_type:
+        raise InvalidTokenError
+
+    try:
+        user_id = int(payload.get("sub"))
+    except (TypeError, ValueError) as exc:
+        raise InvalidTokenError from exc
+
+    return user_id, payload
+
+
 def create_access_token(user_id: int, role: str) -> str:
     return _create_token(
         subject=str(user_id),
-        token_type="access",
+        token_type=ACCESS_TOKEN_TYPE,
         expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
         extra={"role": role},
     )
@@ -43,17 +102,16 @@ def create_access_token(user_id: int, role: str) -> str:
 def create_refresh_token(user_id: int, role: str) -> str:
     return _create_token(
         subject=str(user_id),
-        token_type="refresh",
+        token_type=REFRESH_TOKEN_TYPE,
         expires_delta=timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
         extra={"role": role},
     )
 
 
-from datetime import timedelta
-
-def create_password_reset_token(user_id: int) -> str:
+def create_password_reset_token(user_id: int, password_hash: str) -> str:
     return _create_token(
         subject=str(user_id),
-        token_type="password_reset",
-        expires_delta=timedelta(minutes=30),
+        token_type=PASSWORD_RESET_TOKEN_TYPE,
+        expires_delta=timedelta(minutes=PASSWORD_RESET_TOKEN_EXPIRE_MINUTES),
+        extra={"pwd": password_fingerprint(password_hash)},
     )

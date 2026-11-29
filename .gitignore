@@ -7,11 +7,15 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
+.pytest_cache/
 
 # Логи и временные файлы
 *.log
-.DS_Store # Mac OS
+
+# Mac OS
+.DS_Store
 
 # Секреты и данные, которые не должны быть в Git
-.env 
+.env
 .env.*
+!.env.example

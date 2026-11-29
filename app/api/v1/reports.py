@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -295,49 +296,31 @@ async def get_my_report_summary(
     days_in_period = (date_to - date_from).days + 1
     filled_checkins_count = len(checkin_rows)
 
-    avg_nasal = _round2(
-        sum(item.nasal_score for item in checkin_rows) / filled_checkins_count
-        if filled_checkins_count
-        else 0
-    )
-    avg_ocular = _round2(
-        sum(item.ocular_score for item in checkin_rows) / filled_checkins_count
-        if filled_checkins_count
-        else 0
-    )
-    avg_symptom_total = _round2(
-        sum(item.symptom_total_score for item in checkin_rows)
-        / filled_checkins_count
-        if filled_checkins_count
-        else 0
-    )
-    avg_day_total = _round2(
-        sum(item.day_total_score for item in checkin_rows) / filled_checkins_count
-        if filled_checkins_count
-        else 0
-    )
+    def _average(field: str) -> float:
+        if not filled_checkins_count:
+            return 0.0
+        return _round2(sum(getattr(row, field) for row in checkin_rows) / filled_checkins_count)
 
-    max_symptom_total = max(
-        (item.symptom_total_score for item in checkin_rows),
-        default=0,
-    )
-    max_day_total = max(
-        (item.day_total_score for item in checkin_rows),
-        default=0,
-    )
+    def _maximum(field: str) -> int:
+        return max((getattr(row, field) for row in checkin_rows), default=0)
+
+    avg_nasal = _average("nasal_score")
+    avg_ocular = _average("ocular_score")
+    avg_symptom_total = _average("symptom_total_score")
+    avg_day_total = _average("day_total_score")
+
+    max_symptom_total = _maximum("symptom_total_score")
+    max_day_total = _maximum("day_total_score")
 
     severe_days_count = sum(
         1 for item in checkin_rows if item.severity_level == "severe"
     )
 
+    asit_status_counts = Counter(event.status for event in asit_events)
     asit_events_total = len(asit_events)
-    asit_events_done = sum(1 for event in asit_events if event.status == "done")
-    asit_events_skipped = sum(
-        1 for event in asit_events if event.status == "skipped"
-    )
-    asit_events_rescheduled = sum(
-        1 for event in asit_events if event.status == "rescheduled"
-    )
+    asit_events_done = asit_status_counts["done"]
+    asit_events_skipped = asit_status_counts["skipped"]
+    asit_events_rescheduled = asit_status_counts["rescheduled"]
 
     stats = ReportStatsOut(
         days_in_period=days_in_period,
