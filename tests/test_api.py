@@ -284,3 +284,37 @@ async def test_telegram_status(client, auth_headers):
     r = await client.get("/me/telegram/status", headers=auth_headers)
     assert r.status_code == 200
     assert r.json()["is_linked"] is False
+
+
+async def test_dashboard_week_and_medications(client, auth_headers):
+    from datetime import date, datetime, timedelta, timezone
+
+    meds = (await client.get("/dict/medications")).json()
+    r = await client.post(
+        "/me/medications",
+        headers=auth_headers,
+        json={"medication_code": meds[0]["code"], "times_per_day": 2, "reminder_times": ["09:00", "21:00"]},
+    )
+    course_id = r.json()["id"]
+    await client.post(
+        f"/me/medications/{course_id}/logs",
+        headers=auth_headers,
+        json={"intake_date": datetime.now(timezone.utc).isoformat()},
+    )
+    # ended course is not shown
+    await client.post(
+        "/me/medications",
+        headers=auth_headers,
+        json={"medication_code": meds[1]["code"], "started_at": "2020-01-01", "ended_at": "2020-02-01"},
+    )
+
+    body = (await client.get("/me/dashboard", headers=auth_headers)).json()
+    assert len(body["week"]) == 7
+    assert date.fromisoformat(body["week"][0]["date"]) == date.fromisoformat(body["week"][-1]["date"]) - timedelta(days=6)
+
+    assert len(body["medications_today"]) == 1
+    med = body["medications_today"][0]
+    assert med["patient_medication_id"] == course_id
+    assert med["reminder_times"] == ["09:00", "21:00"]
+    assert med["taken_today"] == 1
+    assert med["last_taken_at"].endswith(("Z", "+00:00"))
