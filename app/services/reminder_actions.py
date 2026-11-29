@@ -1,5 +1,5 @@
 """
-Обработка кнопок под напоминаниями в Telegram:
+Обработка кнопок под напоминаниями (Telegram и push-уведомления):
 - "✅ Принял(а)" — записывает приём лекарства в журнал;
 - "⏰ Через 1 час" — откладывает напоминание.
 """
@@ -55,7 +55,7 @@ async def _load_owned_reminder(
     return (row[0], row[1], row[2]) if row else None
 
 
-async def _log_medication_taken(db: AsyncSession, reminder: Reminder, lang: str) -> str:
+async def log_medication_taken(db: AsyncSession, reminder: Reminder, lang: str) -> str:
     if reminder.patient_medication_id is None:
         return t(lang, "cb_not_medication")
 
@@ -82,7 +82,7 @@ async def _log_medication_taken(db: AsyncSession, reminder: Reminder, lang: str)
     return t(lang, "cb_taken")
 
 
-async def _snooze(db: AsyncSession, reminder: Reminder, tz_name: str, lang: str) -> str:
+async def snooze_reminder(db: AsyncSession, reminder: Reminder, tz_name: str, lang: str) -> str:
     snoozed_until = local_now(tz_name) + SNOOZE_DELAY
     reminder.snoozed_until = snoozed_until
     await db.commit()
@@ -110,9 +110,9 @@ async def process_reminder_callback(db: AsyncSession, callback_query: dict[str, 
     else:
         reminder, tz_name, lang = owned
         if action == CALLBACK_MEDICATION_TAKEN:
-            text = await _log_medication_taken(db, reminder, lang)
+            text = await log_medication_taken(db, reminder, lang)
         else:
-            text = await _snooze(db, reminder, tz_name, lang)
+            text = await snooze_reminder(db, reminder, tz_name, lang)
 
         if message_id:
             # убираем кнопки действий, ссылки на приложение оставляем
@@ -124,3 +124,20 @@ async def process_reminder_callback(db: AsyncSession, callback_query: dict[str, 
 
     if callback_query_id:
         await answer_callback_query(callback_query_id, text=text)
+
+
+async def apply_reminder_action(db: AsyncSession, *, user_id: int, reminder_id: int, action: str) -> str | None:
+    """Действие из push-уведомления. None — напоминание не найдено/не принадлежит пользователю."""
+    res = await db.execute(
+        select(Reminder, User.timezone, User.language)
+        .join(User, User.id == Reminder.user_id)
+        .where(Reminder.id == reminder_id, Reminder.user_id == user_id)
+    )
+    row = res.tuples().first()
+    if row is None:
+        return None
+
+    reminder, tz_name, lang = row
+    if action == CALLBACK_MEDICATION_TAKEN:
+        return await log_medication_taken(db, reminder, lang)
+    return await snooze_reminder(db, reminder, tz_name, lang)

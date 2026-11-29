@@ -16,13 +16,28 @@ from app.models.reminders import Reminder
 from app.models.telegram import TelegramAccount
 from app.models.users import User
 from app.services.bot_texts import DEFAULT_LANGUAGE, TEXTS, t
-from app.services.telegram_service import reminder_keyboard, send_telegram_message
+from app.core.security import create_reminder_action_token
+from app.services.push_service import get_user_subscriptions, send_push_to_subscriptions
+from app.services.telegram_service import (
+    CALLBACK_MEDICATION_TAKEN,
+    CALLBACK_SNOOZE,
+    reminder_keyboard,
+    send_telegram_message,
+)
 
 logger = logging.getLogger(__name__)
 
 # Самый "ранний" часовой пояс — UTC+14: верхняя граница для выборки из БД,
 # точная проверка по зоне пользователя делается уже в Python.
 MAX_UTC_OFFSET = timedelta(hours=14)
+
+# куда ведёт нажатие на push-уведомление (маршруты фронтенда)
+PUSH_OPEN_PATHS = {
+    "daily_checkin": "/checkup",
+    "medication": "/medications",
+    "asit_visit": "/asit-schedule",
+    "questionnaire": "/checkup",
+}
 
 REMINDER_TYPE_ICONS = {
     "daily_checkin": "📝",
@@ -261,6 +276,62 @@ def _skip_reason(item: DueReminder, filled_checkins: set[tuple[int, date]]) -> s
     return None
 
 
+def build_push_payload(item: DueReminder) -> dict:
+    """Данные для service worker: текст, ссылка и кнопки действий."""
+    reminder = item.reminder
+    lang = item.language
+    body = reminder.message or t(lang, "reminder_default_message")
+    if reminder.type == "medication" and item.medication_name:
+        drug = t(lang, "reminder_drug", name=item.medication_name)
+        if item.course and item.course.dose_text:
+            drug += f", {item.course.dose_text}"
+        body = f"{body}\n{drug}"
+
+    actions = []
+    if reminder.type == "medication":
+        actions.append({"action": CALLBACK_MEDICATION_TAKEN, "title": t(lang, "btn_taken")})
+    actions.append({"action": CALLBACK_SNOOZE, "title": t(lang, "btn_snooze")})
+
+    return {
+        "title": f"{get_reminder_icon(reminder.type)} {get_reminder_type_label(reminder.type, lang)}",
+        "body": body,
+        "url": PUSH_OPEN_PATHS.get(reminder.type, "/"),
+        "tag": f"reminder-{reminder.id}",
+        "reminder_id": reminder.id,
+        "actions": actions,
+        "action_token": create_reminder_action_token(reminder.user_id, reminder.id),
+    }
+
+
+async def _deliver(db: AsyncSession, item: DueReminder, subscriptions: list) -> bool:
+    """Отправляет во все каналы пользователя; True — если дошло хотя бы в один."""
+    reminder = item.reminder
+    delivered = False
+
+    if item.chat_id:
+        try:
+            delivered = await send_telegram_message(
+                chat_id=item.chat_id,
+                text=build_reminder_message(
+                    reminder,
+                    medication_name=item.medication_name,
+                    dose_text=item.course.dose_text if item.course else None,
+                    lang=item.language,
+                ),
+                reply_markup=reminder_keyboard(reminder.type, reminder_id=reminder.id, lang=item.language),
+            )
+        except Exception:
+            logger.exception("Failed to send reminder id=%s to Telegram", reminder.id)
+
+    if subscriptions:
+        try:
+            delivered = await send_push_to_subscriptions(db, subscriptions, build_push_payload(item)) or delivered
+        except Exception:
+            logger.exception("Failed to send reminder id=%s via push", reminder.id)
+
+    return delivered
+
+
 async def send_due_reminders(db: AsyncSession, now: datetime | None = None) -> int:
     """
     Отправляет напоминания, время которых наступило по часам пользователя.
@@ -272,6 +343,7 @@ async def send_due_reminders(db: AsyncSession, now: datetime | None = None) -> i
 
     due = await _load_due_reminders(db, now_utc)
     filled_checkins = await _load_filled_checkins(db, due)
+    push_subscriptions = await get_user_subscriptions(db, {item.reminder.user_id for item in due})
 
     sent_count = 0
 
@@ -290,24 +362,12 @@ async def send_due_reminders(db: AsyncSession, now: datetime | None = None) -> i
             await db.commit()
             continue
 
-        if not item.chat_id:
+        subscriptions = push_subscriptions.get(reminder.user_id, [])
+        if not item.chat_id and not subscriptions:
+            # некуда отправлять: ждём, пока появится Telegram или push
             continue
 
-        try:
-            ok = await send_telegram_message(
-                chat_id=item.chat_id,
-                text=build_reminder_message(
-                    reminder,
-                    medication_name=item.medication_name,
-                    dose_text=item.course.dose_text if item.course else None,
-                    lang=item.language,
-                ),
-                reply_markup=reminder_keyboard(reminder.type, reminder_id=reminder.id, lang=item.language),
-            )
-        except Exception:
-            logger.exception("Failed to send reminder id=%s", reminder.id)
-            ok = False
-
+        ok = await _deliver(db, item, subscriptions)
         if not ok:
             continue
 

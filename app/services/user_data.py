@@ -14,6 +14,7 @@ from app.models.asit import AsitEvent, AsitPlan
 from app.models.checkins import DailyCheckin, DailyCheckinAnswer, DailyMedicationUsage
 from app.models.meds import MedicationIntakeLog, PatientMedication
 from app.models.profiles import PatientProfile
+from app.models.push import PushSubscription
 from app.models.reminders import Reminder
 from app.models.telegram import TelegramAccount
 from app.models.users import User
@@ -71,4 +72,5 @@ async def delete_user_account(db: AsyncSession, user_id: int) -> None:
     await db.execute(delete(PatientAllergy).where(PatientAllergy.user_id == user_id))
     await db.execute(delete(PatientProfile).where(PatientProfile.user_id == user_id))
     await db.execute(delete(TelegramAccount).where(TelegramAccount.user_id == user_id))
+    await db.execute(delete(PushSubscription).where(PushSubscription.user_id == user_id))
     await db.execute(delete(User).where(User.id == user_id))

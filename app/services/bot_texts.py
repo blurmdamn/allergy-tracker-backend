@@ -7,11 +7,12 @@
 from __future__ import annotations
 
 DEFAULT_LANGUAGE = "ru"
-SUPPORTED_LANGUAGES = ("ru", "en")
+SUPPORTED_LANGUAGES = ("ru", "en", "kk")
 
 LANGUAGE_NAMES = {
     "ru": "Русский",
     "en": "English",
+    "kk": "Қазақша",
 }
 
 TEXTS: dict[str, dict[str, str]] = {
@@ -87,6 +88,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "cb_snoozed": "Напомню в {time} ⏰",
         "cb_not_found": "Напоминание не найдено",
         "intake_note": "Отмечено в Telegram",
+        "push_test": "Push-уведомления работают ✅",
     },
     "en": {
         "btn_open_app": "Open Allergy Tracker",
@@ -155,6 +157,76 @@ TEXTS: dict[str, dict[str, str]] = {
         "cb_snoozed": "I'll remind you at {time} ⏰",
         "cb_not_found": "Reminder not found",
         "intake_note": "Logged in Telegram",
+        "push_test": "Push notifications are working ✅",
+    },
+    "kk": {
+        "btn_open_app": "Allergy Tracker ашу",
+        "btn_what_get": "Не алатын боламын?",
+        "btn_how_unlink": "Telegram-ды қалай ажыратамын?",
+        "btn_language": "🌐 Тіл / Язык",
+        "btn_taken": "✅ Қабылдадым",
+        "btn_snooze": "⏰ 1 сағаттан кейін",
+        "btn_open_diary": "Күнделікті ашу",
+        "btn_my_meds": "Менің дәрілерім",
+        "btn_asit": "АСИТ кестесін ашу",
+        "btn_monitoring": "Бақылауды ашу",
+        "btn_stats": "Менің статистикам",
+        "type_daily_checkin": "Симптомдар күнделігі",
+        "type_medication": "Дәрі қабылдау",
+        "type_asit_visit": "АСИТ",
+        "type_questionnaire": "Бақылау сауалнамасы",
+        "type_custom": "Еске салғыш",
+        "reminder_default_message": "Жоспарланған әрекетті орындайтын уақыт келді.",
+        "reminder_drug": "Дәрі: {name}",
+        "reminder_scheduled": "Жоспарланған уақыт: {when}",
+        "auto_checkin_message": "Бүгінгі симптомдар күнделігін толтырыңыз — бұл бірнеше минут алады.",
+        "auto_medication_message": "Қабылдау уақыты: {name}",
+        "auto_medication_message_generic": "Дәріні қабылдау уақыты келді",
+        "start_success": (
+            "✅ Telegram Allergy Tracker-ге сәтті қосылды.\n\n"
+            "Енді сіз мына еске салғыштарды аласыз:\n"
+            "• симптомдар күнделігін толтыру;\n"
+            "• дәріні қабылдау;\n"
+            "• АСИТ бойынша қабылдауды жоспарлау;\n"
+            "• бақылау сауалнамасынан өту.\n\n"
+        ),
+        "start_checkin_reminder": (
+            "📝 Күнделік туралы күн сайын {time}-де еске саламын.\n"
+            "Күнделік толтырылып қойса, еске салғыш келмейді.\n\n"
+        ),
+        "start_settings_hint": "Еске салғыштарды «Еске салғыштарды баптау» бетінде реттеуге болады.",
+        "start_failed": (
+            "Telegram-ды байланыстыру мүмкін болмады.\n\n"
+            "Allergy Tracker-де «Еске салғыштарды баптау» бетін ашып, "
+            "QR-кодты қайта сканерлеңіз."
+        ),
+        "help": (
+            "ℹ️ Қандай еске салғыштар алуға болады?\n\n"
+            "1. Симптомдар күнделігі — күнделікті бақылауды толтыру туралы еске салғыш.\n"
+            "2. Дәрілер — дәріні қабылдау туралы еске салғыш; «Қабылдадым» батырмасы "
+            "қабылдауды журналға бірден белгілейді.\n"
+            "3. АСИТ — келесі қабылдау немесе инъекция туралы еске салғыш.\n"
+            "4. Бақылау сауалнамасы — жағдайды бағалау туралы еске салғыш.\n\n"
+            "«1 сағаттан кейін» батырмасы еске салғышты кейінге қалдырады.\n"
+            "Бүгінгі күнделік толтырылған болса, ол туралы еске салғыш келмейді.\n\n"
+            "Барлық еске салғыштар Allergy Tracker веб-қосымшасында жасалады."
+        ),
+        "unlink_info": (
+            "Telegram-ды веб-қосымшадағы «Еске салғыштарды баптау» "
+            "бетінде ажыратуға болады.\n\n"
+            "Бұл қауіпсіздік үшін жасалған: ажырату тек жүйеге кірген "
+            "аккаунттан орындалады."
+        ),
+        "choose_language": "Бот тілін таңдаңыз:",
+        "language_changed": "Бот тілі: қазақша ✅",
+        "language_not_linked": "Алдымен қосымшада Telegram-ды байланыстырыңыз",
+        "cb_taken": "Қабылдау жазылды ✅",
+        "cb_taken_already": "Қабылдау бұрын белгіленген ✅",
+        "cb_not_medication": "Бұл еске салғыш дәріге байланысты емес",
+        "cb_snoozed": "{time}-де еске саламын ⏰",
+        "cb_not_found": "Еске салғыш табылмады",
+        "intake_note": "Telegram-да белгіленді",
+        "push_test": "Push-хабарландырулар жұмыс істейді ✅",
     },
 }
 

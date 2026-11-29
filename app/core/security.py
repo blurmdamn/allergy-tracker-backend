@@ -13,6 +13,11 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 ACCESS_TOKEN_TYPE = "access"
 REFRESH_TOKEN_TYPE = "refresh"
 PASSWORD_RESET_TOKEN_TYPE = "password_reset"
+REMINDER_ACTION_TOKEN_TYPE = "reminder_action"
+
+# кнопки в push-уведомлении работают без входа в аккаунт, поэтому
+# каждое уведомление несёт свой подписанный токен на действия с одним напоминанием
+REMINDER_ACTION_TOKEN_EXPIRE_HOURS = 48
 
 PASSWORD_RESET_TOKEN_EXPIRE_MINUTES = 30
 
@@ -130,4 +135,13 @@ def create_password_reset_token(user_id: int, password_hash: str) -> str:
         token_type=PASSWORD_RESET_TOKEN_TYPE,
         expires_delta=timedelta(minutes=PASSWORD_RESET_TOKEN_EXPIRE_MINUTES),
         extra={"pwd": password_fingerprint(password_hash)},
+    )
+
+
+def create_reminder_action_token(user_id: int, reminder_id: int) -> str:
+    return _create_token(
+        subject=str(user_id),
+        token_type=REMINDER_ACTION_TOKEN_TYPE,
+        expires_delta=timedelta(hours=REMINDER_ACTION_TOKEN_EXPIRE_HOURS),
+        extra={"rid": reminder_id},
     )

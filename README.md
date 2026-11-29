@@ -59,7 +59,7 @@ uvicorn main:app --reload
 - `POST /auth/change-password` — смена пароля; возвращает новые токены, старые refresh-токены
   (другие устройства) перестают работать. То же после сброса пароля по почте.
 - `GET/PUT /me/notification-settings` — пауза всех напоминаний (`notifications_enabled`),
-  язык бота (`language`: `ru` | `en`), время ежедневного напоминания о дневнике
+  язык бота (`language`: `ru` | `en` | `kk`), время ежедневного напоминания о дневнике
   (`checkin_reminder_time`, `null` — выключить).
 - `GET /me/export` — все свои данные одним JSON-файлом.
 - `POST /me/delete` с `{"password": "..."}` — безвозвратное удаление аккаунта и всех данных.

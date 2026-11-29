@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-BotLanguage = Literal["ru", "en"]
+BotLanguage = Literal["ru", "en", "kk"]
 
 
 class NotificationSettingsOut(BaseModel):
@@ -13,6 +13,8 @@ class NotificationSettingsOut(BaseModel):
     # время ежедневного напоминания о дневнике; None — выключено
     checkin_reminder_time: time | None = None
     telegram_linked: bool
+    # устройств с включёнными push-уведомлениями
+    push_devices: int = 0
 
 
 class NotificationSettingsUpdate(BaseModel):
