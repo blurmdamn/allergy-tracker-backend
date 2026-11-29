@@ -1,31 +1,72 @@
 # allergy-tracker-backend
 
-FastAPI + PostgreSQL бэкенд для дневника аллергических симптомов и АСИТ.
+FastAPI + PostgreSQL бэкенд для дневника аллергических симптомов:
+ежедневный чекап, курсы лекарств, АСИТ, отчёты и напоминания в Telegram.
 
-## Запуск
+## Запуск через Docker (проще всего)
+
+Docker запускает сервер и базу данных в изолированных «контейнерах»:
+не нужно ставить Python, PostgreSQL и зависимости вручную.
+
+1. Установите [Docker Desktop](https://www.docker.com/products/docker-desktop/) и запустите его
+   (иконка кита в строке меню должна перестать мигать).
+2. Создайте файл настроек и при желании впишите в него `SECRET_KEY`, токен Telegram-бота и т.п.:
+   ```bash
+   cp .env.example .env
+   ```
+3. В папке проекта выполните:
+   ```bash
+   docker compose up --build
+   ```
+   Первый запуск займёт пару минут. Миграции и справочники применяются автоматически.
+4. Откройте http://localhost:8000/docs — это документация API, там же можно отправлять запросы.
+
+Остановить — `Ctrl+C` в терминале (или `docker compose down`).
+Данные базы сохраняются между запусками. Удалить их полностью — `docker compose down -v`.
+После изменения кода снова запустите `docker compose up --build`.
+
+## Запуск без Docker
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env          # заполнить DATABASE_URL и SECRET_KEY
 alembic upgrade head
-PYTHONPATH=. python scripts/seed_dicts.py
-PYTHONPATH=. python scripts/seed_checkin_questions.py
+python scripts/seed_dicts.py
+python scripts/seed_checkin_questions.py
 uvicorn main:app --reload
 ```
 
-Документация API: http://localhost:8000/docs
+Создать администратора: `python scripts/create_admin.py admin@example.com` (пароль спросит в терминале).
+
+## Напоминания
+
+Фоновый процесс раз в минуту отправляет в Telegram наступившие напоминания
+(нужно `TELEGRAM_ENABLED=true` и токен бота).
+
+- Время напоминаний — **местное время пользователя**. Часовой пояс хранится
+  в `users.timezone` (по умолчанию `Asia/Almaty`), меняется через `PUT /me/profile`
+  полем `timezone`.
+- `type: "medication"` — напоминание о лекарстве, требует `patient_medication_id`
+  (курс из `/me/medications`). В Telegram под ним кнопка «✅ Принял(а)»: она записывает
+  приём в журнал курса. Если курс неактивен или закончился, напоминание не отправляется.
+- `type: "daily_checkin"` не отправляется, если дневник за сегодня уже заполнен.
+- Кнопка «⏰ Через 1 час» откладывает любое напоминание, не сбивая его расписание.
+- `repeat_type`: `none | daily | weekly | monthly`, `active_months` — сезон (номера месяцев).
 
 ## Тесты
 
-Unit-тесты работают без БД. Интеграционные нужны отдельная PostgreSQL-база
+Unit-тесты работают без БД. Для интеграционных нужна отдельная PostgreSQL-база
 с применёнными миграциями и справочниками:
 
 ```bash
 pip install -r requirements-dev.txt
 export TEST_DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/allergy_test
 DATABASE_URL=$TEST_DATABASE_URL alembic upgrade head
-DATABASE_URL=$TEST_DATABASE_URL PYTHONPATH=. python scripts/seed_dicts.py
-DATABASE_URL=$TEST_DATABASE_URL PYTHONPATH=. python scripts/seed_checkin_questions.py
+DATABASE_URL=$TEST_DATABASE_URL python scripts/seed_dicts.py
+DATABASE_URL=$TEST_DATABASE_URL python scripts/seed_checkin_questions.py
 pytest
 ```
+
+На GitHub тесты запускаются автоматически на каждый push в `master` и на каждый PR
+(`.github/workflows/tests.yml`).

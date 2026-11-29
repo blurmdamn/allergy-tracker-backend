@@ -3,14 +3,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_db
+from app.core.timezones import to_local_naive
+from app.models.meds import PatientMedication
 from app.models.reminders import Reminder
 from app.models.users import User
 from app.schemas.reminders import ReminderCreate, ReminderOut, ReminderUpdate
 
 router = APIRouter(prefix="/me/reminders", tags=["Reminders"])
 
-ALLOWED_TYPES = {"asit_visit", "daily_checkin", "questionnaire", "custom"}
-ALLOWED_REPEAT_TYPES = {"none", "daily", "weekly", "monthly"}
+ALLOWED_TYPES = ("daily_checkin", "medication", "asit_visit", "questionnaire", "custom")
+ALLOWED_REPEAT_TYPES = ("none", "daily", "weekly", "monthly")
 
 
 async def _get_owned_reminder_or_404(
@@ -36,7 +38,7 @@ def _validate_type(value: str) -> None:
     if value not in ALLOWED_TYPES:
         raise HTTPException(
             status_code=400,
-            detail="type must be one of: asit_visit, daily_checkin, questionnaire, custom",
+            detail=f"type must be one of: {', '.join(ALLOWED_TYPES)}",
         )
 
 
@@ -44,7 +46,35 @@ def _validate_repeat_type(value: str) -> None:
     if value not in ALLOWED_REPEAT_TYPES:
         raise HTTPException(
             status_code=400,
-            detail="repeat_type must be one of: none, daily, weekly, monthly",
+            detail=f"repeat_type must be one of: {', '.join(ALLOWED_REPEAT_TYPES)}",
+        )
+
+
+async def _validate_medication_link(
+    reminder_type: str,
+    patient_medication_id: int | None,
+    user_id: int,
+    db: AsyncSession,
+) -> None:
+    if reminder_type == "medication" and patient_medication_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="patient_medication_id is required for type 'medication'",
+        )
+
+    if patient_medication_id is None:
+        return
+
+    res = await db.execute(
+        select(PatientMedication.id).where(
+            PatientMedication.id == patient_medication_id,
+            PatientMedication.user_id == user_id,
+        )
+    )
+    if res.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Medication course {patient_medication_id} does not belong to current user",
         )
 
 
@@ -63,9 +93,7 @@ async def list_my_reminders(
         )
     )
 
-    reminders = res.scalars().all()
-
-    return [ReminderOut.model_validate(reminder) for reminder in reminders]
+    return [ReminderOut.model_validate(reminder) for reminder in res.scalars().all()]
 
 
 @router.post("", response_model=ReminderOut)
@@ -77,13 +105,18 @@ async def create_my_reminder(
     _validate_type(payload.type)
     _validate_repeat_type(payload.repeat_type)
 
+    # ссылка на курс имеет смысл только у напоминаний о лекарстве
+    medication_id = payload.patient_medication_id if payload.type == "medication" else None
+    await _validate_medication_link(payload.type, medication_id, user.id, db)
+
     reminder = Reminder(
         user_id=user.id,
         type=payload.type,
         repeat_type=payload.repeat_type,
         message=payload.message,
-        scheduled_at=payload.scheduled_at,
+        scheduled_at=to_local_naive(payload.scheduled_at, user.timezone),
         active_months=payload.active_months,
+        patient_medication_id=medication_id,
         is_active=True,
         sent_at=None,
     )
@@ -101,12 +134,7 @@ async def get_my_reminder(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    reminder = await _get_owned_reminder_or_404(
-        reminder_id=reminder_id,
-        user_id=user.id,
-        db=db,
-    )
-
+    reminder = await _get_owned_reminder_or_404(reminder_id=reminder_id, user_id=user.id, db=db)
     return ReminderOut.model_validate(reminder)
 
 
@@ -117,11 +145,7 @@ async def update_my_reminder(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    reminder = await _get_owned_reminder_or_404(
-        reminder_id=reminder_id,
-        user_id=user.id,
-        db=db,
-    )
+    reminder = await _get_owned_reminder_or_404(reminder_id=reminder_id, user_id=user.id, db=db)
 
     if payload.type is not None:
         _validate_type(payload.type)
@@ -131,15 +155,24 @@ async def update_my_reminder(
         _validate_repeat_type(payload.repeat_type)
         reminder.repeat_type = payload.repeat_type
 
+    if "patient_medication_id" in payload.model_fields_set:
+        reminder.patient_medication_id = payload.patient_medication_id
+
+    if reminder.type != "medication":
+        reminder.patient_medication_id = None
+
+    await _validate_medication_link(reminder.type, reminder.patient_medication_id, user.id, db)
+
     if payload.message is not None:
         reminder.message = payload.message
 
     if payload.scheduled_at is not None:
-        reminder.scheduled_at = payload.scheduled_at
+        reminder.scheduled_at = to_local_naive(payload.scheduled_at, user.timezone)
+        # новое расписание отменяет "отложить"
+        reminder.snoozed_until = None
 
-        # Если пользователь перенёс дату, считаем, что это новое ожидание отправки.
-        # Для повторяемых sent_at остаётся как "последняя успешная отправка",
-        # но для одноразовых после переноса лучше снова разрешить отправку.
+        # Для одноразового после переноса снова разрешаем отправку.
+        # Для повторяемых sent_at остаётся как "последняя успешная отправка".
         if reminder.repeat_type == "none":
             reminder.sent_at = None
 
@@ -156,7 +189,7 @@ async def update_my_reminder(
             reminder.sent_at = None
 
     if payload.sent_at is not None:
-        reminder.sent_at = payload.sent_at
+        reminder.sent_at = to_local_naive(payload.sent_at, user.timezone)
 
     await db.commit()
     await db.refresh(reminder)
@@ -170,11 +203,7 @@ async def delete_my_reminder(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    reminder = await _get_owned_reminder_or_404(
-        reminder_id=reminder_id,
-        user_id=user.id,
-        db=db,
-    )
+    reminder = await _get_owned_reminder_or_404(reminder_id=reminder_id, user_id=user.id, db=db)
 
     await db.delete(reminder)
     await db.commit()

@@ -2,19 +2,30 @@ from __future__ import annotations
 
 import calendar
 import logging
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timezones import local_now
+from app.models.checkins import DailyCheckin
+from app.models.dicts import Medication
+from app.models.meds import PatientMedication
 from app.models.reminders import Reminder
 from app.models.telegram import TelegramAccount
+from app.models.users import User
 from app.services.telegram_service import reminder_keyboard, send_telegram_message
 
 logger = logging.getLogger(__name__)
 
+# Самый "ранний" часовой пояс — UTC+14: верхняя граница для выборки из БД,
+# точная проверка по зоне пользователя делается уже в Python.
+MAX_UTC_OFFSET = timedelta(hours=14)
+
 REMINDER_TYPE_LABELS = {
     "daily_checkin": "Дневник симптомов",
+    "medication": "Приём лекарства",
     "asit_visit": "АСИТ",
     "questionnaire": "Контрольный опрос",
     "custom": "Напоминание",
@@ -22,10 +33,22 @@ REMINDER_TYPE_LABELS = {
 
 REMINDER_TYPE_ICONS = {
     "daily_checkin": "📝",
+    "medication": "💊",
     "asit_visit": "💉",
     "questionnaire": "📋",
     "custom": "🔔",
 }
+
+
+@dataclass
+class DueReminder:
+    reminder: Reminder
+    local_now: datetime
+    chat_id: int | None
+    course: PatientMedication | None
+    medication_name: str | None
+    by_schedule: bool
+    by_snooze: bool
 
 
 def get_reminder_type_label(reminder_type: str) -> str:
@@ -36,17 +59,25 @@ def get_reminder_icon(reminder_type: str) -> str:
     return REMINDER_TYPE_ICONS.get(reminder_type, "🔔")
 
 
-def build_reminder_message(reminder: Reminder) -> str:
+def build_reminder_message(
+    reminder: Reminder,
+    medication_name: str | None = None,
+    dose_text: str | None = None,
+) -> str:
     title = get_reminder_type_label(reminder.type)
     icon = get_reminder_icon(reminder.type)
     message = reminder.message or "Пора выполнить запланированное действие."
 
-    return (
-        f"{icon} Allergy Tracker\n\n"
-        f"{title}\n"
-        f"{message}\n\n"
-        f"Запланировано: {reminder.scheduled_at.strftime('%d.%m.%Y %H:%M')}"
-    )
+    lines = [f"{icon} Allergy Tracker", "", title, message]
+
+    if reminder.type == "medication" and medication_name:
+        medication_line = f"Препарат: {medication_name}"
+        if dose_text:
+            medication_line += f", {dose_text}"
+        lines.append(medication_line)
+
+    lines += ["", f"Запланировано: {reminder.scheduled_at.strftime('%d.%m.%Y %H:%M')}"]
+    return "\n".join(lines)
 
 
 def is_reminder_active_for_month(reminder: Reminder, now: datetime) -> bool:
@@ -54,6 +85,16 @@ def is_reminder_active_for_month(reminder: Reminder, now: datetime) -> bool:
         return True
 
     return now.month in reminder.active_months
+
+
+def is_course_active_on(course: PatientMedication | None, day: date) -> bool:
+    if course is None or not course.is_active:
+        return False
+    if course.started_at and day < course.started_at:
+        return False
+    if course.ended_at and day > course.ended_at:
+        return False
+    return True
 
 
 def _add_months(value: datetime, months: int) -> datetime:
@@ -89,12 +130,41 @@ def next_occurrence(scheduled_at: datetime, repeat_type: str, now: datetime) -> 
     return candidate
 
 
-async def send_due_reminders(db: AsyncSession, now: datetime | None = None) -> int:
-    # scheduled_at хранится как наивное локальное время сервера
-    now = now or datetime.now()
+def _is_pending_by_schedule(reminder: Reminder, now: datetime) -> bool:
+    if reminder.scheduled_at > now:
+        return False
+    if reminder.repeat_type != "none":
+        # у повторяющихся scheduled_at — всегда следующая отправка
+        return True
+    # одноразовые: ещё не отправлено для текущего scheduled_at
+    return reminder.sent_at is None or reminder.sent_at < reminder.scheduled_at
+
+
+def _mark_handled(item: DueReminder, *, sent: bool) -> None:
+    """Закрывает сработавший повтор/отложенную отправку."""
+    reminder = item.reminder
+
+    if item.by_snooze:
+        reminder.snoozed_until = None
+
+    if item.by_schedule:
+        if reminder.repeat_type != "none":
+            reminder.scheduled_at = next_occurrence(reminder.scheduled_at, reminder.repeat_type, item.local_now)
+        elif not sent:
+            # одноразовое, которое отправлять уже не нужно (дневник заполнен,
+            # курс закончился): считаем выполненным
+            reminder.sent_at = item.local_now
+
+    if sent:
+        reminder.sent_at = item.local_now
+
+
+async def _load_due_reminders(db: AsyncSession, now_utc: datetime) -> list[DueReminder]:
+    upper_bound = now_utc.astimezone(timezone.utc).replace(tzinfo=None) + MAX_UTC_OFFSET
 
     res = await db.execute(
-        select(Reminder, TelegramAccount.chat_id)
+        select(Reminder, User.timezone, TelegramAccount.chat_id, PatientMedication, Medication.name)
+        .join(User, User.id == Reminder.user_id)
         .outerjoin(
             TelegramAccount,
             and_(
@@ -103,42 +173,124 @@ async def send_due_reminders(db: AsyncSession, now: datetime | None = None) -> i
                 TelegramAccount.is_active.is_(True),
             ),
         )
+        .outerjoin(PatientMedication, PatientMedication.id == Reminder.patient_medication_id)
+        .outerjoin(Medication, Medication.id == PatientMedication.medication_id)
         .where(
             Reminder.is_active.is_(True),
-            Reminder.scheduled_at <= now,
+            User.is_active.is_(True),
             or_(
-                # повторяющиеся: scheduled_at — всегда следующая отправка
-                Reminder.repeat_type != "none",
-                # одноразовые: ещё не отправлено для текущего scheduled_at
-                Reminder.sent_at.is_(None),
-                Reminder.sent_at < Reminder.scheduled_at,
+                Reminder.snoozed_until <= upper_bound,
+                and_(
+                    Reminder.scheduled_at <= upper_bound,
+                    or_(
+                        Reminder.repeat_type != "none",
+                        Reminder.sent_at.is_(None),
+                        Reminder.sent_at < Reminder.scheduled_at,
+                    ),
+                ),
             ),
         )
-        .order_by(Reminder.scheduled_at.asc())
+        .order_by(Reminder.scheduled_at.asc(), Reminder.id.asc())
     )
-    rows = res.tuples().all()
+
+    due: list[DueReminder] = []
+    for reminder, tz_name, chat_id, course, medication_name in res.tuples().all():
+        now = local_now(tz_name, now_utc)
+        by_snooze = reminder.snoozed_until is not None and reminder.snoozed_until <= now
+        by_schedule = _is_pending_by_schedule(reminder, now)
+
+        if by_snooze or by_schedule:
+            due.append(
+                DueReminder(
+                    reminder=reminder,
+                    local_now=now,
+                    chat_id=chat_id,
+                    course=course,
+                    medication_name=medication_name,
+                    by_schedule=by_schedule,
+                    by_snooze=by_snooze,
+                )
+            )
+
+    return due
+
+
+async def _load_filled_checkins(db: AsyncSession, due: list[DueReminder]) -> set[tuple[int, date]]:
+    """(user_id, дата) для напоминаний о дневнике, у которых дневник за сегодня уже заполнен."""
+    wanted = {
+        (item.reminder.user_id, item.local_now.date())
+        for item in due
+        if item.reminder.type == "daily_checkin"
+    }
+    if not wanted:
+        return set()
+
+    res = await db.execute(
+        select(DailyCheckin.user_id, DailyCheckin.checkin_date).where(
+            DailyCheckin.user_id.in_({user_id for user_id, _ in wanted}),
+            DailyCheckin.checkin_date.in_({day for _, day in wanted}),
+        )
+    )
+    return set(res.tuples().all()) & wanted
+
+
+def _skip_reason(item: DueReminder, filled_checkins: set[tuple[int, date]]) -> str | None:
+    reminder = item.reminder
+    today = item.local_now.date()
+
+    if not is_reminder_active_for_month(reminder, item.local_now):
+        return "off_season"
+
+    if reminder.type == "medication" and not is_course_active_on(item.course, today):
+        return "course_inactive"
+
+    if reminder.type == "daily_checkin" and (reminder.user_id, today) in filled_checkins:
+        return "checkin_filled"
+
+    return None
+
+
+async def send_due_reminders(db: AsyncSession, now: datetime | None = None) -> int:
+    """
+    Отправляет напоминания, время которых наступило по часам пользователя.
+    now — момент в UTC (с tzinfo или наивный UTC); по умолчанию текущее время.
+    """
+    now_utc = now or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+
+    due = await _load_due_reminders(db, now_utc)
+    filled_checkins = await _load_filled_checkins(db, due)
 
     sent_count = 0
 
-    for reminder, chat_id in rows:
-        is_repeating = reminder.repeat_type != "none"
+    for item in due:
+        reminder = item.reminder
+        reason = _skip_reason(item, filled_checkins)
 
-        if not is_reminder_active_for_month(reminder, now):
-            if is_repeating:
-                # не в сезон: пропускаем этот повтор, но двигаем расписание,
-                # иначе напоминание будет выбираться каждую минуту
-                reminder.scheduled_at = next_occurrence(reminder.scheduled_at, reminder.repeat_type, now)
-                await db.commit()
+        if reason == "off_season" and reminder.repeat_type == "none":
+            # одноразовое ждёт своего сезона
             continue
 
-        if not chat_id:
+        if reason is not None:
+            # повтор пропускаем, но двигаем расписание,
+            # иначе напоминание будет выбираться каждую минуту
+            _mark_handled(item, sent=False)
+            await db.commit()
+            continue
+
+        if not item.chat_id:
             continue
 
         try:
             ok = await send_telegram_message(
-                chat_id=chat_id,
-                text=build_reminder_message(reminder),
-                reply_markup=reminder_keyboard(reminder.type),
+                chat_id=item.chat_id,
+                text=build_reminder_message(
+                    reminder,
+                    medication_name=item.medication_name,
+                    dose_text=item.course.dose_text if item.course else None,
+                ),
+                reply_markup=reminder_keyboard(reminder.type, reminder_id=reminder.id),
             )
         except Exception:
             logger.exception("Failed to send reminder id=%s", reminder.id)
@@ -147,9 +299,7 @@ async def send_due_reminders(db: AsyncSession, now: datetime | None = None) -> i
         if not ok:
             continue
 
-        reminder.sent_at = now
-        if is_repeating:
-            reminder.scheduled_at = next_occurrence(reminder.scheduled_at, reminder.repeat_type, now)
+        _mark_handled(item, sent=True)
 
         # коммитим сразу: если следующая отправка упадёт,
         # уже отправленные напоминания не уйдут повторно

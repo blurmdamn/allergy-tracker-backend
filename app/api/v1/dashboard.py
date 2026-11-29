@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_db
+from app.core.timezones import local_today
 from app.models.asit import AsitEvent, AsitPlan
 from app.models.checkins import DailyCheckin
 from app.models.meds import PatientMedication
@@ -62,7 +63,7 @@ async def get_my_dashboard(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    today = date.today()
+    today = local_today(user.timezone)
     seven_days_ago = today - timedelta(days=6)
 
     # -------------------------

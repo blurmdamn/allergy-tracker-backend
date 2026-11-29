@@ -1,16 +1,22 @@
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
+
+from app.schemas.profiles import validate_timezone_name
 
 
 class UserOut(BaseModel):
     id: int
     email: EmailStr
     role: str
+    timezone: str
 
 
 class UserRegister(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8)
     role: str = "patient"
+    timezone: str | None = Field(default=None, description="IANA, например Asia/Almaty")
+
+    _check_timezone = field_validator("timezone")(validate_timezone_name)
 
 
 class UserLogin(BaseModel):
