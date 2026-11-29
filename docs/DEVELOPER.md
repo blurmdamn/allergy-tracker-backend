@@ -90,10 +90,60 @@ npm run dev                       # http://localhost:5173
 
 ---
 
-## 5. Если что-то сломалось
+## 5. Доступ к базе данных на сервере
+
+> Это настоящие данные пользователей. Перед ручными правками — резервная копия
+> (Railway → Postgres → **Backups** или `pg_dump`, см. ниже).
+> Структуру таблиц меняйте **только миграциями** (`alembic`), не руками.
+
+Важно: база на сервере — отдельная. Аккаунты и записи с компьютера туда не попадают
+(и наоборот), пока их не перенести вручную.
+
+**В браузере (проще всего):** Railway → карточка **Postgres** → вкладка **Database**
+(или **Data**): таблицы, просмотр и правка строк, SQL-запросы, например:
+```sql
+SELECT id, email, created_at FROM users ORDER BY id DESC;
+```
+
+**Программой на компьютере** (TablePlus, Postico, DBeaver, pgAdmin):
+Railway → **Postgres** → **Connect** (или **Variables**) → скопировать
+**`DATABASE_PUBLIC_URL`** (`postgresql://postgres:…@….proxy.rlwy.net:PORT/railway`) →
+в программе **New connection → PostgreSQL** → вставить адрес.
+`DATABASE_URL` (внутренний) снаружи не работает. В адресе есть пароль — храните как секрет.
+
+**Командной строкой:**
+```bash
+psql "<DATABASE_PUBLIC_URL>"
+pg_dump "<DATABASE_PUBLIC_URL>" > backup-$(date +%F).sql     # резервная копия
+psql "<DATABASE_PUBLIC_URL>" -f backup-YYYY-MM-DD.sql          # восстановление в пустую базу
+```
+
+**Перенести данные с компьютера на сервер** (если нужно; на сервере должна быть
+та же версия миграций — она применяется сама при запуске):
+```bash
+pg_dump --data-only --exclude-table=alembic_version "postgresql://user:pass@localhost/tracker" > data.sql
+psql "<DATABASE_PUBLIC_URL>" -f data.sql
+```
+Если на сервере уже есть пользователи с теми же id/email, будут конфликты —
+переносить лучше в пустую базу.
+
+Полезные запросы:
+```sql
+-- сколько пользователей и чекапов
+SELECT (SELECT count(*) FROM users) AS users, (SELECT count(*) FROM daily_checkins) AS checkins;
+-- активные напоминания пользователя
+SELECT id, type, repeat_type, scheduled_at, is_active FROM reminders WHERE user_id = 1;
+-- кто подключил Telegram
+SELECT user_id, username, linked_at FROM telegram_accounts WHERE chat_id IS NOT NULL;
+```
+
+---
+
+## 6. Если что-то сломалось
 
 | Симптом | Где смотреть / что делать |
 |---|---|
+| Не могу войти на сайте, хотя локально вхожу | база на сервере отдельная — зарегистрируйтесь на сайте заново (или перенесите данные, раздел 5) |
 | Сайт пишет «Нет связи с сервером» | открыть `…/api/v1/health`; Railway → бэкенд → Deployments → View Logs |
 | Ошибка CORS в консоли браузера | `BACKEND_CORS_ORIGINS` в Railway = точный адрес сайта, без `/` в конце |
 | Напоминания не приходят | у пользователя подключён Telegram или push? не на паузе? бэкенд Online? в логах `[reminders]` |
@@ -109,7 +159,7 @@ npm run dev                       # http://localhost:5173
 
 ---
 
-## 6. Регулярно
+## 7. Регулярно
 
 - **Railway:** до конца пробного периода оформить тариф **Hobby** (иначе бэкенд остановится).
   Раз в месяц смотреть Usage.
@@ -120,7 +170,7 @@ npm run dev                       # http://localhost:5173
 
 ---
 
-## 7. Устройство проекта (кратко)
+## 8. Устройство проекта (кратко)
 
 Бэкенд:
 - `app/api/v1/` — эндпоинты (auth, me/*, push, dashboard, reports…)
